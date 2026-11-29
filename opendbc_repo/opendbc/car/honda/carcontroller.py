@@ -118,14 +118,20 @@ class CarController(CarControllerBase):
     self.VM = VehicleModel(CP) if self.angle_mode else None
     self.apply_angle_last = None  # None until the first frame seeds the limiter from the wheel
 
+  @staticmethod
+  def _angle_lat_active(CC, CS) -> bool:
+    # no steering request until the panda has a full window of valid angle samples (honda.h): idle frames, no alert
+    return bool(CC.latActive and CS.angle_loop_steer_ready)
+
   def _update_angle(self, CC, CS) -> tuple[float, int]:
     """Angle setpoint (deg) and the 0xE4 STEER_TORQUE field."""
     p = self.params
+    lat_active = self._angle_lat_active(CC, CS)
     steering_angle = float(CS.out.steeringAngleDeg)
     angle_last = steering_angle if self.apply_angle_last is None else self.apply_angle_last
     self.apply_angle_last = apply_steer_angle_limits_vm(CC.actuators.steeringAngleDeg, angle_last, CS.out.vEgoRaw,
-                                                        steering_angle, CC.latActive, p, self.VM)
-    if not CC.latActive:
+                                                        steering_angle, lat_active, p, self.VM)
+    if not lat_active:
       # the frame carries no setpoint while idle (the panda would drop a nonzero one): the field is 0
       return self.apply_angle_last, 0
     # error clip: a pure bound on what is sent, never stored back into the limiter state (a clipped value re-seeding
@@ -151,7 +157,9 @@ class CarController(CarControllerBase):
       gas, brake = 0.0, 0.0
 
     # *** rate limit steer ***
+    lat_active = CC.latActive
     if self.angle_mode:
+      lat_active = self._angle_lat_active(CC, CS)
       # the angle setpoint takes the place of the torque command in the 0xE4 STEER_TORQUE field
       apply_angle, apply_torque = self._update_angle(CC, CS)
       limited_torque = 0.0
@@ -186,7 +194,7 @@ class CarController(CarControllerBase):
         can_sends.append(make_tester_present_msg(0x18DAB0F1, 1, suppress_response=True))
 
     # Send steering command.
-    can_sends.append(hondacan.create_steering_control(self.packer, self.CAN, apply_torque, CC.latActive, self.tja_control,
+    can_sends.append(hondacan.create_steering_control(self.packer, self.CAN, apply_torque, lat_active, self.tja_control,
                                                       angle_arm=self.params.ANGLE_ARM if self.angle_mode else None))
 
     # wind brake from air resistance decel at high speed

@@ -17,6 +17,7 @@ from opendbc.car.carlog import carlog
 from opendbc.car.fw_versions import ObdCallback
 from opendbc.car.car_helpers import get_car, interfaces
 from opendbc.car.interfaces import CarInterfaceBase, RadarInterfaceBase
+from opendbc.car.honda.values import HondaFlags
 if "TICI_DOS" in os.environ:
   from openpilot.selfdrive.pandad_tici import can_capnp_to_list, can_list_to_can_capnp
 else:
@@ -30,6 +31,12 @@ EventName = log.OnroadEvent.EventName
 
 # forward
 carlog.addHandler(ForwardingHandler(cloudlog))
+
+
+def dp_alka_supported(CP: structs.CarParams) -> bool:
+  # dp - ALKA: not on the Honda Accord with the angle-loop ("6x") EPS firmware. Its panda check (honda.h) allows the
+  # angle setpoint only inside a cruise engagement, and the EPS has no override cut of its own
+  return not (CP.brand == "honda" and CP.flags & HondaFlags.EPS_ANGLE_LOOP_FW)
 
 
 def obd_callback(params: Params) -> ObdCallback:
@@ -144,7 +151,7 @@ class Car:
 
     self.CP.alternativeExperience = 0
     # dp - ALKA: set alternative experience flag if ALKA is enabled
-    if dp_params & structs.DPFlags.LatALKA:
+    if dp_params & structs.DPFlags.LatALKA and dp_alka_supported(self.CP):
       self.CP.alternativeExperience |= ALTERNATIVE_EXPERIENCE.ALKA
 
     openpilot_enabled_toggle = self.params.get_bool("OpenpilotEnabledToggle")

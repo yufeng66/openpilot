@@ -9,14 +9,17 @@ from opendbc.can import CANPacker
 from opendbc.car import Bus, gen_empty_fingerprint, structs
 from opendbc.car.fw_versions import match_fw_to_car
 from opendbc.car.honda.carcontroller import CarController
+from opendbc.car.honda.carstate import CAN_REJECTED_BUS_OFFSET, CAN_RETURNED_BUS_OFFSET, AngleLoopMonitor
 from opendbc.car.honda.fingerprints import FW_VERSIONS
 from opendbc.car.honda.hondacan import CanBus, create_steering_control
 from opendbc.car.honda.interface import CarInterface
 from opendbc.car.honda.steer_ratio import ACCORD_ANGLE_LOOP_STEER_RATIO, _ACCORD_ANGLE_LOOP_RATIO, _ACCORD_ANGLE_LOOP_RATIO_BP, \
                                           get_honda_vgr_inverse, vgr_linear_to_physical, vgr_physical_to_linear
-from opendbc.car.honda.values import CAR, DBC, CarControllerParams, HondaFlags, is_accord_eps_angle_loop_fw
+from opendbc.car.honda.values import CAR, DBC, CarControllerParams, CruiseButtons, HondaFlags, HondaSafetyFlags, \
+                                      is_accord_eps_angle_loop_fw
 from opendbc.car.interfaces import get_torque_params
 from opendbc.car.lateral import get_max_angle_delta_vm
+from opendbc.car.vehicle_model import VehicleModel, calc_slip_factor
 
 P = CarControllerParams
 SteerControlType = structs.CarParams.SteerControlType
@@ -78,6 +81,9 @@ def test_angle_fw_selects_angle_control(fw):
   assert CP.lateralTuning.which() == 'pid'
   assert get_honda_vgr_inverse(CP.flags) is not None
   assert CarController({Bus.pt: ACCORD_DBC}, CP).angle_mode
+  # the panda checks 0xE4 as an angle setpoint
+  assert CP.safetyConfigs[-1].safetyModel == structs.CarParams.SafetyModel.hondaBosch
+  assert CP.safetyConfigs[-1].safetyParam & HondaSafetyFlags.EPS_ANGLE_LOOP
 
 
 def test_angle_limits_match_the_source():
@@ -91,6 +97,20 @@ def test_angle_limits_match_the_source():
   assert P.ANGLE_ERROR_MAX_V == [35.4, 23.4, 45.0, 61.0, 25.0, 12.2]
   assert P.ANGLE_ARM == 2
   assert P.ANGLE_STEER_ACTUATOR_DELAY == 0.15
+
+
+def test_panda_angle_check_matches_the_limiter():
+  # opendbc/safety/modes/honda.h (honda_angle_loop_steer_check) hard-codes these: change it with them
+  CP = accord_cp(ANGLE_FW[2])
+  assert CP.steerRatio == pytest.approx(16.84) and CP.wheelbase == pytest.approx(2.83)
+  assert calc_slip_factor(VehicleModel(CP)) == pytest.approx(-0.0006999872680281922, rel=1e-9)
+  # the panda takes a setpoint at least this far from the wheel as one the error clip pulled towards it
+  assert min(P.ANGLE_ERROR_MAX_V) >= 12.2
+  assert P.ANGLE_LIMITS.STEER_ANGLE_MAX == 400 and P.STEER_STEP == 1 and P.ANGLE_ARM == 2
+  # the panda caps the step at 2.5 deg + 1 count per frame
+  assert P.ANGLE_LIMITS.MAX_ANGLE_RATE == 2.5
+  # the panda waits for 6 valid angle samples in a row (MAX_SAMPLE_VALS); openpilot mirrors it
+  assert AngleLoopMonitor.VALID_SAMPLES == 6
 
 
 @pytest.mark.parametrize("fw", [None, b"39990-TVA-A160\x00\x00", *TORQUE_MOD_FW])
@@ -109,6 +129,8 @@ def test_other_fw_keeps_torque_control(fw):
   assert CP.maxLateralAccel == pytest.approx(get_torque_params()[CAR.HONDA_ACCORD]['MAX_LAT_ACCEL_MEASURED'])
   assert get_honda_vgr_inverse(CP.flags) is None
   assert not CarController({Bus.pt: ACCORD_DBC}, CP).angle_mode
+  assert CP.safetyConfigs[-1].safetyParam == stock.safetyConfigs[-1].safetyParam
+  assert not CP.safetyConfigs[-1].safetyParam & HondaSafetyFlags.EPS_ANGLE_LOOP
 
 
 @pytest.mark.parametrize("candidate, firmware", [
@@ -125,6 +147,7 @@ def test_inconsistent_angle_fw_is_dashcam_only(candidate, firmware):
   assert CP.dashcamOnly
   assert CP.steerControlType == SteerControlType.torque
   assert not CP.flags & HondaFlags.EPS_ANGLE_LOOP_FW
+  assert not CP.safetyConfigs[-1].safetyParam & HondaSafetyFlags.EPS_ANGLE_LOOP
 
 
 def test_angle_loop_eps_ignores_logged_diagnostic_response():
@@ -169,9 +192,9 @@ def _controller():
   return CarController({Bus.pt: ACCORD_DBC}, accord_cp(ANGLE_FW[2]))
 
 
-def _cc_cs(desired, measured, v, lat_active=True):
+def _cc_cs(desired, measured, v, lat_active=True, steer_ready=True):
   CC = SimpleNamespace(actuators=SimpleNamespace(steeringAngleDeg=desired), latActive=lat_active)
-  CS = SimpleNamespace(out=SimpleNamespace(steeringAngleDeg=measured, vEgoRaw=v))
+  CS = SimpleNamespace(out=SimpleNamespace(steeringAngleDeg=measured, vEgoRaw=v), angle_loop_steer_ready=steer_ready)
   return CC, CS
 
 
@@ -179,7 +202,9 @@ def _cc_cs(desired, measured, v, lat_active=True):
 def test_angle_frame_from_the_controller(active):
   # the real update(): ARM on every frame; the setpoint and the request only while lateral is active
   ci = CarInterface(accord_cp(ANGLE_FW[2]))
-  ci.update([])
+  ci.update([])  # the parser subscribes to a message on its first read
+  ci.update([(1, _sensor_frames(ci.CP, [7] * AngleLoopMonitor.VALID_SAMPLES))])  # a full window of valid angles
+  assert ci.CS.angle_loop_steer_ready
   ci.CS.out = structs.CarState(vEgo=15.0, vEgoRaw=15.0, steeringAngleDeg=-12.3).as_reader()
   cc = structs.CarControl(latActive=active)
   cc.actuators.steeringAngleDeg = -40.0
@@ -291,3 +316,216 @@ def _steer_fault_temporary(CP, status):
 def test_steer_sensor_status_fault(status, fault):
   assert _steer_fault_temporary(accord_cp(ANGLE_FW[2]), status) == fault
   assert not _steer_fault_temporary(accord_cp(), status)  # only the angle-loop EPS servoes from this angle
+
+
+# *** the panda check as openpilot sees it (AngleLoopMonitor) ***
+
+def _sensor_frames(CP, statuses, start=0):
+  # STEERING_SENSORS frames with the given status bits (7 = all three set), the counter running on from `start`
+  packer = CANPacker(ACCORD_DBC)
+  out = []
+  for i, status in enumerate(statuses, start):
+    values = {"STEER_SENSOR_STATUS_1": (status >> 2) & 1, "STEER_SENSOR_STATUS_2": (status >> 1) & 1,
+              "STEER_SENSOR_STATUS_3": status & 1, "COUNTER": i % 4}
+    out.append(packer.make_can_msg("STEERING_SENSORS", CanBus(CP).pt, values))
+  return out
+
+
+def _echo(request, rejected, bus=0):
+  dat = bytes([0x00, 0x05, (0x80 if request else 0) | 0x08, 0x00, 0x00])
+  return (STEERING_CONTROL, dat, bus + (CAN_REJECTED_BUS_OFFSET if rejected else CAN_RETURNED_BUS_OFFSET))
+
+
+@pytest.mark.parametrize("race", [1, 2, 3])
+def test_disengagement_raises_no_steer_fault(race):
+  # the panda drops lateral control 1-3 frames before openpilot does: those requests are rejected, then idle frames pass
+  m = AngleLoopMonitor(0)
+  m.update_can([(0, [_echo(True, False)] * 10 + [_echo(True, True)] * race + [_echo(False, False)] * 5)])
+  assert not m.rejected_fault
+  # the same with the idle frames arriving in the next cycles
+  m = AngleLoopMonitor(0)
+  for k in range(race):
+    m.update_can([(k, [_echo(True, True)])])
+  m.update_can([(race, [_echo(False, False)])])
+  m.update_can([(race + 1, [_echo(True, True)] * (AngleLoopMonitor.REJECTED_REQUESTS - 1))])
+  assert not m.rejected_fault
+
+
+def test_rejected_requests_raise_a_steer_fault_for_one_second():
+  m = AngleLoopMonitor(0)
+  t = 5_000_000_000
+  for k in range(AngleLoopMonitor.REJECTED_REQUESTS - 1):
+    m.update_can([(t + k * 10_000_000, [_echo(True, True)])])
+    assert not m.rejected_fault
+  last = t + 3 * 10_000_000
+  m.update_can([(last, [_echo(True, True)])])
+  assert m.rejected_fault
+  # openpilot now sends idle frames, which pass; a request still in flight is rejected and extends the fault
+  m.update_can([(last + 10_000_000, [_echo(False, False)])])
+  m.update_can([(last + 20_000_000, [_echo(True, True)])])
+  last += 20_000_000
+  m.update_can([(last + AngleLoopMonitor.REJECTED_HOLD_NS - 1, [_echo(False, False)])])
+  assert m.rejected_fault
+  m.update_can([(last + AngleLoopMonitor.REJECTED_HOLD_NS, [_echo(False, False)])])
+  assert not m.rejected_fault
+
+
+def test_monitor_reads_only_its_own_echoes():
+  m = AngleLoopMonitor(0)
+  frames = [(STEERING_CONTROL, _echo(True, True)[1], 1 + CAN_REJECTED_BUS_OFFSET),  # another bus
+            (0x1FA, _echo(True, True)[1], CAN_REJECTED_BUS_OFFSET),  # another message
+            (STEERING_CONTROL, _echo(True, True)[1], 0)]  # a frame on the bus itself
+  m.update_can([(0, frames * 10)])
+  assert m.rejected_in_row == 0 and not m.rejected_fault
+  # a rejected idle frame (e.g. before the car's safety mode is set) restarts the count
+  m.update_can([(1, [_echo(True, True)] * 3 + [_echo(False, True)] + [_echo(True, True)] * 3)])
+  assert m.rejected_in_row == 3 and not m.rejected_fault
+
+
+def test_steer_fault_from_rejected_requests_in_carstate():
+  # through the real CarInterface.update, engaged: the echoes set steerFaultTemporary and no CAN parser sees them
+  car = _Car()
+  car.cycle()
+  nonempty = {bus: cp.last_nonempty_nanos for bus, cp in car.ci.can_parsers.items()}
+  CS = car.ci.update([(car.t, [_echo(True, True)] * AngleLoopMonitor.REJECTED_REQUESTS)])
+  assert CS.steerFaultTemporary
+  assert {bus: cp.last_nonempty_nanos for bus, cp in car.ci.can_parsers.items()} == nonempty
+  car.t += 1_100_000_000
+  assert not car.cycle([_echo(False, False)]).steerFaultTemporary
+
+
+def test_torque_accord_has_no_monitor():
+  ci = CarInterface(accord_cp())
+  assert ci.CS.angle_loop is None and ci.CS.angle_loop_steer_ready
+  CS = ci.update([(2_000_000_000, [_echo(True, True)] * 10)])
+  assert not CS.steerFaultTemporary
+
+
+def test_glitch_in_a_cycle_raises_the_fault_and_pauses():
+  # one invalid sample that is not the last of the cycle: a steer fault for that cycle, and no request until the
+  # panda's window of 6 valid samples is full again; then the controller steers from the wheel
+  ci = CarInterface(accord_cp(ANGLE_FW[2]))
+  ci.update([])
+  CS = ci.update([(1, _sensor_frames(ci.CP, [7] * 6))])
+  assert ci.CS.angle_loop_steer_ready and not CS.steerFaultTemporary
+  CS = ci.update([(2, _sensor_frames(ci.CP, [7, 3, 7], start=6))])
+  assert CS.steerFaultTemporary and not ci.CS.angle_loop_steer_ready
+  ci.CS.out = structs.CarState(vEgo=15.0, vEgoRaw=15.0, steeringAngleDeg=-12.3).as_reader()
+  cc = structs.CarControl(latActive=True)
+  cc.actuators.steeringAngleDeg = -40.0
+  _, frames = ci.apply(cc.as_reader(), 1_000_000_000)
+  dat = next(frame for frame in frames if frame[0] == STEERING_CONTROL)[1]
+  assert dat[0:2] == b"\x00\x00" and not dat[2] & 0x80 and (dat[2] >> 2) & 0x3 == P.ANGLE_ARM
+  ci.update([(3, _sensor_frames(ci.CP, [7] * 4, start=9))])
+  assert not ci.CS.angle_loop_steer_ready  # 5 valid samples since the glitch
+  ci.update([(4, _sensor_frames(ci.CP, [7], start=13))])
+  assert ci.CS.angle_loop_steer_ready
+  ci.CS.out = structs.CarState(vEgo=15.0, vEgoRaw=15.0, steeringAngleDeg=-12.3).as_reader()
+  _, frames = ci.apply(cc.as_reader(), 1_010_000_000)
+  dat = next(frame for frame in frames if frame[0] == STEERING_CONTROL)[1]
+  raw = int.from_bytes(dat[0:2], "big", signed=True)
+  assert dat[2] & 0x80 and 123 < raw <= 123 + 25  # one step from the wheel (-12.3 deg = raw 123)
+
+
+def test_pause_seeds_the_limiter_from_the_wheel():
+  cc = _controller()
+  cc._update_angle(*_cc_cs(30.0, 0.0, 10.0))
+  apply_angle, raw = cc._update_angle(*_cc_cs(30.0, 20.0, 10.0, steer_ready=False))
+  assert raw == 0 and apply_angle == cc.apply_angle_last == 20.0
+
+
+class _Car:
+  """CarInterface of the angle-loop Accord fed cycle by cycle with the messages the expected-rejection rule reads."""
+  def __init__(self):
+    self.ci = CarInterface(accord_cp(ANGLE_FW[2]))
+    self.packer = CANPacker(ACCORD_DBC)
+    self.pt = CanBus(self.ci.CP).pt
+    self.n = 0
+    self.t = 1_000_000_000
+    self.ci.update([])  # the parsers subscribe to their messages on the first read
+
+  def cycle(self, echoes=(), cruise=True, brake=False, main=True, button=0):
+    msgs = [
+      self.packer.make_can_msg("POWERTRAIN_DATA", self.pt, {"ACC_STATUS": cruise, "BRAKE_PRESSED": brake, "COUNTER": self.n % 4}),
+      self.packer.make_can_msg("SCM_FEEDBACK", self.pt, {"MAIN_ON": main, "COUNTER": self.n % 4}),
+      self.packer.make_can_msg("SCM_BUTTONS", self.pt, {"CRUISE_BUTTONS": button, "COUNTER": self.n % 4}),
+      *_sensor_frames(self.ci.CP, [7], start=self.n),
+    ]
+    self.n += 1
+    self.t += 10_000_000
+    return self.ci.update([(self.t, [*msgs, *echoes])])
+
+
+@pytest.mark.parametrize("cause", ["brake", "cancel"])
+@pytest.mark.parametrize("late", [1, 2, 3, 4, 5, 6])
+def test_slow_disengagement_raises_no_steer_fault(cause, late):
+  # the panda drops lateral control on the brake or the cancel button; openpilot, `late` frames behind, still sends
+  # requests that are rejected, then idle frames. The car state shows why: no fault, and an engagement right after
+  # is not refused
+  car = _Car()
+  for _ in range(10):
+    assert not car.cycle([_echo(True, False)]).steerFaultTemporary
+  for k in range(late + 3):
+    brake, button = cause == "brake", (CruiseButtons.CANCEL if cause == "cancel" and k < 3 else 0)
+    echo = _echo(True, True) if k < late else _echo(False, False)
+    CS = car.cycle([echo], cruise=k < 2, brake=brake, button=button)
+    assert not CS.steerFaultTemporary, (cause, late, k)
+
+
+def test_requests_with_cruise_off_still_release():
+  # requests that go on after cruise is off are rejected: from the 10th in a row the fault releases the EPS
+  car = _Car()
+  car.cycle([_echo(True, False)])
+  for k in range(1, 13):
+    CS = car.cycle([_echo(True, True)], cruise=False)
+    assert CS.steerFaultTemporary == (k >= AngleLoopMonitor.REJECTED_REQUESTS_EXPECTED), k
+  # the count was not reset while the rejections were expected
+  assert car.ci.CS.angle_loop.rejected_in_row == 12
+
+
+@pytest.mark.parametrize("reason", ["cruise", "brake", "main", "cancel", "main button"])
+def test_each_expected_reason(reason):
+  # each reason alone raises the trip count from 4 to exactly 10
+  state = {"cruise": {"cruise": False}, "brake": {"brake": True}, "main": {"main": False},
+           "cancel": {"button": CruiseButtons.CANCEL}, "main button": {"button": CruiseButtons.MAIN}}[reason]
+  car = _Car()
+  car.cycle([_echo(True, False)], **state)
+  assert not car.cycle([_echo(True, True)] * 9, **state).steerFaultTemporary
+  assert car.cycle([_echo(True, True)], **state).steerFaultTemporary
+
+
+def test_engaged_trip_count_is_four():
+  car = _Car()
+  car.cycle([_echo(True, False)])
+  for k in range(1, 6):
+    assert car.cycle([_echo(True, True)]).steerFaultTemporary == (k >= AngleLoopMonitor.REJECTED_REQUESTS), k
+
+
+def test_count_resets_only_on_its_echoes():
+  # the radar's 0xE4 on bus 1 and the camera's on bus 2 come at 100 Hz between the echoes: they must not reset the count
+  m = AngleLoopMonitor(0)
+  frames = []
+  for _ in range(AngleLoopMonitor.REJECTED_REQUESTS):
+    frames += [(STEERING_CONTROL, _echo(True, False)[1], 1), (STEERING_CONTROL, _echo(False, False)[1], 2), _echo(True, True)]
+  m.update_can([(0, frames)])
+  assert m.rejected_in_row == AngleLoopMonitor.REJECTED_REQUESTS and m.rejected_fault
+  m = AngleLoopMonitor(0)
+  m.update_can([(0, [_echo(True, True), _echo(True, True), _echo(True, False), _echo(True, True)])])
+  assert m.rejected_in_row == 1
+
+
+def test_bad_sample_every_five_frames_is_never_silent():
+  # the reviewer's pattern: one bad status every 5 frames, never the last frame of a cycle. The gate stays closed,
+  # and the fault is raised; the gate and the fault never disagree for more than the 6-sample wait
+  ci = CarInterface(accord_cp(ANGLE_FW[2]))
+  ci.update([])
+  n, silent, longest, faults = 0, 0, 0, 0
+  for _ in range(40):
+    for cycle in ([3, 7], [7], [7], [7]):  # 5 frames in 4 cycles, the bad one first in its cycle
+      CS = ci.update([(n, _sensor_frames(ci.CP, cycle, start=n))])
+      n += len(cycle)
+      faults += CS.steerFaultTemporary
+      silent = silent + len(cycle) if (not ci.CS.angle_loop_steer_ready and not CS.steerFaultTemporary) else 0
+      longest = max(longest, silent)
+  assert faults >= 40 and not ci.CS.angle_loop_steer_ready
+  assert longest <= AngleLoopMonitor.VALID_SAMPLES

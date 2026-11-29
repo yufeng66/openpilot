@@ -222,6 +222,19 @@ bool get_honda_fwd_brake(void){
   return honda_fwd_brake;
 }
 
+void set_honda_angle_limiter(int min, int max){
+  honda_angle_limiter_min = min;
+  honda_angle_limiter_max = max;
+}
+
+int get_honda_angle_limiter_min(void){
+  return honda_angle_limiter_min;
+}
+
+int get_honda_angle_limiter_max(void){
+  return honda_angle_limiter_max;
+}
+
 void init_tests(void){
   safety_mode_cnt = 2U;  // avoid ignoring relay_malfunction logic
   alternative_experience = 0;

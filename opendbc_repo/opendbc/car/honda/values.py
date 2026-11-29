@@ -43,8 +43,8 @@ class CarControllerParams:
 
   # Accord on the angle-loop EPS firmware (HondaFlags.EPS_ANGLE_LOOP_FW): 0xE4 STEER_TORQUE carries an angle setpoint,
   # raw = round(-10 * deg) in carState.steeringAngleDeg's frame, and the EPS closes its own angle loop on it. The EPS
-  # applies no rate limit or plausibility check to the setpoint, and the panda bounds nothing on 0xE4 beyond
-  # "bytes 0-1 zero while not allowed", so every limit below is ours.
+  # applies no rate limit or plausibility check to the setpoint. The panda (honda.h, HondaSafetyFlags.EPS_ANGLE_LOOP)
+  # mirrors the vehicle model limits below and the error clip; a change to either must be matched there.
   ANGLE_LIMITS: AngleSteeringLimits = AngleSteeringLimits(
     400,  # deg; the EPS clamps its setpoint at raw +-4096
     # unused: the angle-loop path uses the vehicle model limits below (apply_steer_angle_limits_vm)
@@ -57,7 +57,8 @@ class CarControllerParams:
   )
   # Error clip |setpoint - measured angle| <= ANGLE_ERROR_MAX(v): bounds the P torque the setpoint can demand. Each
   # knot is the error at which the firmware's P term alone fills the room left under its PID sum clamp while the
-  # integral sits at its cap, at the firmware's gain-table speed knots.
+  # integral sits at its cap, at the firmware's gain-table speed knots. The panda takes a setpoint at least the
+  # smallest of these (12.2 deg) away from the wheel as one this clip pulled towards the wheel: keep every knot >= it.
   ANGLE_ERROR_MAX_BP = [3.1, 8.0, 10.0, 11.75, 17.5, 26.9]  # m/s
   ANGLE_ERROR_MAX_V = [35.4, 23.4, 45.0, 61.0, 25.0, 12.2]  # deg
   ANGLE_ARM = 2  # 0xE4 STEER_CONTROL_ARM: the EPS angle loop runs only while it reads 2; sent on every frame
@@ -80,6 +81,8 @@ class HondaSafetyFlags(IntFlag):
   RADARLESS = 8
   BOSCH_CANFD = 16
   NIDEC_STOCK_LONG = 32
+  # Accord on the angle-loop EPS firmware (HondaFlags.EPS_ANGLE_LOOP_FW): the panda checks 0xE4 as an angle setpoint
+  EPS_ANGLE_LOOP = 64
 
 
 class HondaFlags(IntFlag):

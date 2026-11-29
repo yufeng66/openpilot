@@ -6,7 +6,7 @@ from opendbc.car.disable_ecu import disable_ecu
 from opendbc.car.honda.hondacan import CanBus
 from opendbc.car.honda.values import CarControllerParams, HondaFlags, CAR, HONDA_BOSCH, HONDA_BOSCH_CANFD, \
                                                  HONDA_NIDEC_ALT_SCM_MESSAGES, HONDA_BOSCH_RADARLESS, HondaSafetyFlags, \
-                                                 is_accord_eps_angle_loop_fw
+                                                 CruiseButtons, is_accord_eps_angle_loop_fw
 from opendbc.car.honda.steer_ratio import ACCORD_ANGLE_LOOP_STEER_RATIO
 from opendbc.car.honda.carcontroller import CarController
 from opendbc.car.honda.carstate import CarState
@@ -288,6 +288,8 @@ class CarInterface(CarInterfaceBase):
       ret.safetyConfigs[-1].safetyParam |= HondaSafetyFlags.BOSCH_CANFD.value
     if not ret.openpilotLongitudinalControl and candidate not in HONDA_BOSCH:
       ret.safetyConfigs[-1].safetyParam |= HondaSafetyFlags.NIDEC_STOCK_LONG.value
+    if ret.flags & HondaFlags.EPS_ANGLE_LOOP_FW:
+      ret.safetyConfigs[-1].safetyParam |= HondaSafetyFlags.EPS_ANGLE_LOOP.value
 
     # min speed to enable ACC. if car can do stop and go, then set enabling speed
     # to a negative value, so it won't matter. Otherwise, add 0.5 mph margin to not
@@ -304,6 +306,19 @@ class CarInterface(CarInterfaceBase):
     ret.radarDelay = 0.1
 
     return ret
+
+  def update(self, can_packets):
+    # Accord angle-loop EPS: the frames the panda sent or rejected come back with their own sources (bus + 128 / 192),
+    # which no CAN parser reads (so canValid is untouched); scan them before the car state uses the result
+    if self.CS.angle_loop is not None:
+      # the panda drops lateral control on these (honda.h honda_rx_hook): cruise off (POWERTRAIN_DATA ACC_STATUS), the
+      # brake (POWERTRAIN_DATA / BRAKE_MODULE), main off (SCM_FEEDBACK MAIN_ON), the cancel or main button
+      # (SCM_BUTTONS). As the car state of the last cycle shows them, openpilot's requests may be rejected for a few frames
+      out = self.CS.out
+      rejections_expected = (not out.cruiseState.enabled or out.brakePressed or not out.cruiseState.available or
+                             self.CS.cruise_buttons in (CruiseButtons.CANCEL, CruiseButtons.MAIN))
+      self.CS.angle_loop.update_can(can_packets, rejections_expected)
+    return super().update(can_packets)
 
   @staticmethod
   def init(CP, can_recv, can_send, communication_control=None):
