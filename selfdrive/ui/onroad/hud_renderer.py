@@ -20,6 +20,7 @@ SPEED_UNIT_OFFSET_Y = 110  # unit centre below the speed number centre
 ENGINE_RPM_OFFSET_Y = 146  # RPM number centre above the rect bottom
 ENGINE_RPM_UNIT_OFFSET_Y = 70  # RPM unit centre above the rect bottom
 ENGINE_RPM_OFF = 50  # below this the engine is off (the text would read 0.0)
+STEER_ANGLE_COLUMN_X = 500  # centre of the steering angle column, from the HUD rect's left edge
 
 
 @dataclass(frozen=True)
@@ -77,6 +78,7 @@ class HudRenderer(Widget):
     self.speed: float = 0.0
     self.v_ego_cluster_seen: bool = False
     self.engine_rpm: float = 0.0  # dp
+    self.steering_angle_deg: float = 0.0  # dp
 
     self._font_semi_bold: rl.Font = gui_app.font(FontWeight.SEMI_BOLD)
     self._font_bold: rl.Font = gui_app.font(FontWeight.BOLD)
@@ -94,6 +96,7 @@ class HudRenderer(Widget):
       self.set_speed = SET_SPEED_NA
       self.speed = 0.0
       self.engine_rpm = 0.0  # dp
+      self.steering_angle_deg = 0.0  # dp
       return
 
     controls_state = sm['controlsState']
@@ -117,6 +120,7 @@ class HudRenderer(Widget):
 
     # dp - the Honda car state fills this field; it keeps its upstream name so that car.capnp stays untouched
     self.engine_rpm = max(0.0, car_state.engineRpmDEPRECATED)
+    self.steering_angle_deg = car_state.steeringAngleDeg  # dp - measured wheel angle, positive = left
 
   def _render(self, rect: rl.Rectangle) -> None:
     """Render HUD elements to the screen."""
@@ -145,6 +149,9 @@ class HudRenderer(Widget):
 
     if ui_state.sm['controlsState'].lateralControlState.which() != 'angleState':
       self._torque_bar.render(rect)
+    else:
+      # dp - with angle steering there is no torque bar, the measured wheel angle is shown instead
+      self._draw_steering_angle(rect)
 
   def user_interacting(self) -> bool:
     return self._exp_button.is_pressed
@@ -224,4 +231,26 @@ class HudRenderer(Widget):
     unit_text_size = measure_text_cached(self._font_medium, unit_text, FONT_SIZES.engine_rpm_unit)
     unit_center_y = rect.y + rect.height - ENGINE_RPM_UNIT_OFFSET_Y
     unit_pos = rl.Vector2(self._left_column_x(rect, unit_text_size.x), unit_center_y - unit_text_size.y / 2)
+    rl.draw_text_ex(self._font_medium, unit_text, unit_pos, FONT_SIZES.engine_rpm_unit, 0, COLORS.WHITE_TRANSLUCENT)
+
+  def _draw_steering_angle(self, rect: rl.Rectangle) -> None:
+    """dp - draw the measured steering wheel angle right of the engine RPM, the minus sign hangs to the left."""
+    angle = round(self.steering_angle_deg, 1)
+    angle_text = f"{abs(angle):.1f}"
+    angle_text_size = measure_text_cached(self._font_bold, angle_text, FONT_SIZES.engine_rpm)
+    column_x = rect.x + STEER_ANGLE_COLUMN_X
+    angle_center_y = rect.y + rect.height - ENGINE_RPM_OFFSET_Y
+    angle_left = column_x - angle_text_size.x / 2
+    angle_pos = rl.Vector2(angle_left, angle_center_y - angle_text_size.y / 2)
+    rl.draw_text_ex(self._font_bold, angle_text, angle_pos, FONT_SIZES.engine_rpm, 0, COLORS.WHITE)
+
+    if angle < 0:
+      minus_size = measure_text_cached(self._font_bold, "-", FONT_SIZES.engine_rpm)
+      minus_pos = rl.Vector2(angle_left - minus_size.x, angle_center_y - minus_size.y / 2)
+      rl.draw_text_ex(self._font_bold, "-", minus_pos, FONT_SIZES.engine_rpm, 0, COLORS.WHITE)
+
+    unit_text = "deg"
+    unit_text_size = measure_text_cached(self._font_medium, unit_text, FONT_SIZES.engine_rpm_unit)
+    unit_center_y = rect.y + rect.height - ENGINE_RPM_UNIT_OFFSET_Y
+    unit_pos = rl.Vector2(column_x - unit_text_size.x / 2, unit_center_y - unit_text_size.y / 2)
     rl.draw_text_ex(self._font_medium, unit_text, unit_pos, FONT_SIZES.engine_rpm_unit, 0, COLORS.WHITE_TRANSLUCENT)
