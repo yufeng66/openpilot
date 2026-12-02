@@ -63,6 +63,26 @@ class CarControllerParams:
   ANGLE_ERROR_MAX_V = [35.4, 23.4, 45.0, 61.0, 25.0, 12.2]  # deg
   ANGLE_ARM = 2  # 0xE4 STEER_CONTROL_ARM: the EPS angle loop runs only while it reads 2; sent on every frame
   ANGLE_STEER_ACTUATOR_DELAY = 0.15  # s, the inner angle loop's lag (model value; lagd learns the rest)
+  # Extra look-ahead by speed for modeld's steering delay (lat_delay.py). It only moves the point at which the model's
+  # plan is read for the desired curvature; nothing else uses it. The EPS angle loop follows the setpoint more slowly at
+  # low speed, and lagd learns one delay, only above 15 m/s. Lateness of the real curvature behind the model's intention,
+  # by cross-correlation over all valid steering (turn_entry_2026-12-01/out_1.txt, "Q2 by cross-correlation"): 0.21 s at
+  # 11-13.4 m/s, 0.16 s at 13.4-15.6, 0.10 s at 15.6-17.9, 0.04 s at 17.9-20.1; above that between 0.06 s early and
+  # 0.07 s late by band, with no trend. Each node is uncertain by about 0.05 s.
+  # These were measured with lateralDelay at its 0.35 s default (the learned value came later), so the table is a floor
+  # relative to REF, not a plain addition: with extra > 0 the delay becomes max(delay, min(delay, REF) + extra), so a
+  # learned delay that already covers part of the lateness is not counted twice; with extra = 0 it is left as it is.
+  # On clean curve entries at 15.6-17.9 m/s the car was already on time (ramp shift +0.02 s, n=6, out_1.txt; exits
+  # -0.02 s, n=7, review/review_check.out), so the 16.5 and 18.5 m/s nodes follow the all-driving measurement and give
+  # curve entries a head start of about 0.08 s and exits about 0.1 s there, on purpose (the driver asked for an earlier
+  # turn-in at 35-40 mph).
+  # Low speed is thin: 9-11 m/s has 18 s of valid data and measures more than the table gives (0.33 s, same review
+  # file), so 0.20 s is a cautious value; 5-9 m/s has no usable measurement and only ramps the table in; below 5 m/s
+  # nothing changes. Zero from 20.5 m/s up, where the 0.35 s the table was measured against already fits. Linear
+  # between the nodes, zero outside them.
+  ANGLE_LOOP_LAT_DELAY_EXTRA_REF = 0.35  # s, the lateralDelay the table was measured against
+  ANGLE_LOOP_LAT_DELAY_EXTRA_BP = [5.0, 9.0, 12.5, 14.5, 16.5, 18.5, 20.5]  # m/s
+  ANGLE_LOOP_LAT_DELAY_EXTRA_V = [0.0, 0.20, 0.20, 0.15, 0.10, 0.05, 0.0]  # s
 
   def __init__(self, CP):
     self.STEER_MAX = CP.lateralParams.torqueBP[-1]

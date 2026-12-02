@@ -10,6 +10,7 @@ from cereal import car, log
 from cereal.messaging import PubMaster, SubMaster
 from msgq.visionipc import VisionIpcClient, VisionStreamType, VisionBuf
 from opendbc.car.car_helpers import get_demo_car_params
+from opendbc.car.honda.lat_delay import get_lat_delay_extra, lat_delay_with_extra
 from openpilot.common.swaglog import cloudlog
 from openpilot.common.params import Params
 from openpilot.common.filter_simple import FirstOrderFilter
@@ -216,6 +217,9 @@ def main(demo=False):
   else:
     CP = messaging.log_from_bytes(params.get("CarParams", block=True), car.CarParams)
   cloudlog.info("modeld got CarParams: %s", CP.brand)
+  # honda (angle-loop EPS): a speed table raises the steering delay at low speed; None for every other car
+  lat_delay_extra_table = get_lat_delay_extra(CP)
+  cloudlog.info("modeld extra look-ahead table: %s", "active" if lat_delay_extra_table is not None else "off")
 
   # TODO this needs more thought, use .2s extra for now to estimate other delays
   # TODO Move smooth seconds to action function
@@ -270,6 +274,8 @@ def main(demo=False):
     frame_id = sm["roadCameraState"].frameId
     v_ego = max(sm["carState"].vEgo, 0.)
     lat_delay = sm["liveDelay"].lateralDelay + LAT_SMOOTH_SECONDS
+    if lat_delay_extra_table is not None:
+      lat_delay = lat_delay_with_extra(lat_delay, v_ego, lat_delay_extra_table)
     if sm.updated["liveCalibration"] and sm.seen['roadCameraState'] and sm.seen['deviceState']:
       device_from_calib_euler = np.array(sm["liveCalibration"].rpyCalib, dtype=np.float32)
       dc = DEVICE_CAMERAS[(str(sm['deviceState'].deviceType), str(sm['roadCameraState'].sensor))]
