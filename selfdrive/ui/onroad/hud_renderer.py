@@ -1,6 +1,7 @@
 import pyray as rl
 from dataclasses import dataclass
 from openpilot.common.constants import CV
+from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.ui.onroad.exp_button import ExpButton
 from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus
 from openpilot.system.ui.lib.application import gui_app, FontWeight
@@ -8,6 +9,8 @@ from openpilot.system.ui.lib.multilang import tr
 from openpilot.system.ui.lib.text_measure import measure_text_cached
 from openpilot.system.ui.widgets import Widget
 from openpilot.selfdrive.ui.mici.onroad.torque_bar import TorqueBar
+from dragonpilot.selfdrive.ui.onroad.round_gauge import RoundGaugeHud  # dp
+from dragonpilot.selfdrive.ui.onroad.round_gauge_logic import speed_limit_display  # dp
 
 # Constants
 SET_SPEED_NA = 255
@@ -79,6 +82,7 @@ class HudRenderer(Widget):
     self.v_ego_cluster_seen: bool = False
     self.engine_rpm: float = 0.0  # dp
     self.steering_angle_deg: float = 0.0  # dp
+    self.speed_limit: int = 0  # dp - the car's speed limit sign in the display unit, 0 = none or not current
 
     self._font_semi_bold: rl.Font = gui_app.font(FontWeight.SEMI_BOLD)
     self._font_bold: rl.Font = gui_app.font(FontWeight.BOLD)
@@ -87,6 +91,20 @@ class HudRenderer(Widget):
     self._exp_button: ExpButton = ExpButton(UI_CONFIG.button_size, UI_CONFIG.wheel_icon_size)
 
     self._torque_bar = TorqueBar(scale=4.0)
+
+    # dp - round gauges, None = the text HUD. A failure here must not stop the UI (ui.py has no handler): log, text HUD.
+    # The gauges narrow the torque bar; the stock bar is kept for the fallback, so a failure creates nothing new.
+    self._dp_gauges: RoundGaugeHud | None = None
+    self._dp_stock_torque_bar = self._torque_bar
+    try:
+      self._dp_gauges = RoundGaugeHud.create()
+      if self._dp_gauges is not None:
+        self._torque_bar = TorqueBar(scale=self._dp_gauges.torque_bar_scale)
+    except Exception:
+      self._dp_gauges = None
+      self._torque_bar = self._dp_stock_torque_bar
+      RoundGaugeHud.disable()
+      cloudlog.exception("dp round gauges: start-up failed, using the text HUD")
 
   def _update_state(self) -> None:
     """Update HUD state based on car state and controls state."""
@@ -97,6 +115,7 @@ class HudRenderer(Widget):
       self.speed = 0.0
       self.engine_rpm = 0.0  # dp
       self.steering_angle_deg = 0.0  # dp
+      self.speed_limit = 0  # dp
       return
 
     controls_state = sm['controlsState']
@@ -121,6 +140,9 @@ class HudRenderer(Widget):
     # dp - the Honda car state fills this field; it keeps its upstream name so that car.capnp stays untouched
     self.engine_rpm = max(0.0, car_state.engineRpmDEPRECATED)
     self.steering_angle_deg = car_state.steeringAngleDeg  # dp - measured wheel angle, positive = left
+    # dp - the car's own speed limit sign (carStateExt, m/s), only from a live, valid message of this drive
+    self.speed_limit = speed_limit_display(sm['carStateExt'].speedLimit, sm.alive['carStateExt'], sm.valid['carStateExt'],
+                                           sm.recv_frame['carStateExt'], ui_state.started_frame, ui_state.is_metric)
 
   def _render(self, rect: rl.Rectangle) -> None:
     """Render HUD elements to the screen."""
@@ -134,14 +156,21 @@ class HudRenderer(Widget):
       COLORS.HEADER_GRADIENT_END,
     )
 
-    if self.is_cruise_available:
-      self._draw_set_speed(rect)
+    # dp - the gauges draw speed, MAX, RPM (Honda) and the steering angle; if they fail they turn off and the text
+    # readouts below and the stock torque bar take over in the same frame
+    if self._dp_gauges is not None and not self._dp_gauges.render(rect, self):
+      self._dp_gauges = None
+      self._torque_bar = self._dp_stock_torque_bar
 
-    self._draw_current_speed(rect)
+    if self._dp_gauges is None:
+      if self.is_cruise_available:
+        self._draw_set_speed(rect)
 
-    # dp - only the Honda car state fills engineRpm
-    if ui_state.CP is not None and ui_state.CP.brand == "honda":
-      self._draw_engine_rpm(rect)
+      self._draw_current_speed(rect)
+
+      # dp - only the Honda car state fills engineRpm
+      if ui_state.CP is not None and ui_state.CP.brand == "honda":
+        self._draw_engine_rpm(rect)
 
     button_x = rect.x + rect.width - UI_CONFIG.border_size - UI_CONFIG.button_size
     button_y = rect.y + UI_CONFIG.border_size
@@ -149,7 +178,7 @@ class HudRenderer(Widget):
 
     if ui_state.sm['controlsState'].lateralControlState.which() != 'angleState':
       self._torque_bar.render(rect)
-    else:
+    elif self._dp_gauges is None:
       # dp - with angle steering there is no torque bar, the measured wheel angle is shown instead
       self._draw_steering_angle(rect)
 

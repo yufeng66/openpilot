@@ -12,6 +12,7 @@ from openpilot.system.ui.lib.text_measure import measure_text_cached
 from openpilot.system.ui.lib.shader_polygon import draw_polygon, Gradient
 from openpilot.system.ui.widgets import Widget
 from dragonpilot.selfdrive.ui import lead_readout  # dp
+from dragonpilot.selfdrive.ui.onroad.round_gauge import lead_text_keep_out  # dp
 
 CLIP_MARGIN = 500
 MIN_DRAW_DISTANCE = 10.0
@@ -568,8 +569,14 @@ class ModelRenderer(Widget):
     text = lead_readout.rel_gap_text(lead.d_rel, lead.v_rel, ui_state.sm['carState'].vEgo, ui_state.is_metric)
     text_width = measure_text_cached(font, text, size).x
     rect = self._rect
-    # kept off the HUD's left column (MAX box, speed, RPM): lead_readout.LEFT_COLUMN_RESERVED_PX
-    x, y = lead_readout.rel_gap_text_position(lead.x, lead.y, lead.sz, text_width, rect.x, rect.y, rect.width, rect.height)
+    # kept off the HUD's left column (MAX box, speed, RPM): lead_readout.LEFT_COLUMN_RESERVED_PX; while the round gauges
+    # are shown, kept off the gauge boxes instead
+    gauge_boxes = lead_text_keep_out(rect)
+    if gauge_boxes is None:
+      x, y = lead_readout.rel_gap_text_position(lead.x, lead.y, lead.sz, text_width, rect.x, rect.y, rect.width, rect.height)
+    else:
+      x, y = lead_readout.rel_gap_text_position(lead.x, lead.y, lead.sz, text_width, rect.x, rect.y, rect.width, rect.height,
+                                                left_reserved=0, keep_out=gauge_boxes)
     if not (np.isfinite(x) and np.isfinite(y)):
       return
     alpha = lead_readout.text_alpha(lead.radar)

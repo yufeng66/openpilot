@@ -5,6 +5,7 @@ seconds. Same text as sunnypilot's chevron metrics REL_SPEED_GAP option. Pure fu
 tested without a display.
 """
 import math
+from collections.abc import Sequence
 
 from openpilot.common.constants import CV
 
@@ -18,7 +19,8 @@ SHADOW_ALPHA = 200
 # Width kept free at the left edge of the HUD rect. It mirrors the left column of selfdrive/ui/onroad/hud_renderer.py:
 # a three-digit current speed in Inter Bold at FONT_SIZES.current_speed (176 px) starts at LEFT_COLUMN_MIN_X (16 px)
 # and ends about 345 px from the rect edge for 100-199 (measured on a rendered frame), which is wider than the MAX
-# box (ends at 260 px). Update it if that column changes.
+# box (ends at 260 px). Update it if that column changes. With the round gauges (round_gauge.py) the text column is gone:
+# the readout then keeps clear of the gauge boxes instead (keep_out below, left_reserved 0).
 LEFT_COLUMN_RESERVED_PX = 360
 
 
@@ -44,9 +46,15 @@ def text_alpha(radar: bool) -> float:
 
 def rel_gap_text_position(chevron_x: float, chevron_y: float, sz: float, text_width: float,
                           rect_x: float, rect_y: float, rect_width: float, rect_height: float,
-                          left_reserved: float = LEFT_COLUMN_RESERVED_PX) -> tuple[float, float]:
+                          left_reserved: float = LEFT_COLUMN_RESERVED_PX,
+                          keep_out: Sequence[tuple[float, float, float, float]] = ()) -> tuple[float, float]:
   """Top-left corner of the line: centred under the chevron tip, kept inside the rect with a margin, right of the
-  left_reserved strip (the HUD's speed / RPM column), and above the chevron when there is no room below it."""
+  left_reserved strip (the HUD's speed / RPM column), and above the chevron when there is no room below it.
+  keep_out: screen boxes (x0, y0, x1, y1) of HUD gauges. A line that would overlap one moves sideways, at the same
+  height, to the side of the box that faces the screen centre (a box in the left half: to its right).
+  Known and accepted for now: in the frame where a line first meets a gauge box (mostly a lead that comes down the
+  screen next to a gauge) it jumps sideways: about 290 px in the review, up to about 540 px for a long text whose
+  chevron is above the middle of a gauge (test sweep). It is rare."""
   bottom = rect_y + rect_height - MARGIN
   y = chevron_y + sz + GAP_BELOW_CHEVRON
   if y + LINE_HEIGHT > bottom:
@@ -56,4 +64,9 @@ def rel_gap_text_position(chevron_x: float, chevron_y: float, sz: float, text_wi
   x_min = rect_x + max(MARGIN, left_reserved + MARGIN)
   x_max = rect_x + rect_width - MARGIN - text_width
   x = min(max(chevron_x - text_width / 2, x_min), x_max)
+  center_x = rect_x + rect_width / 2
+  for x0, y0, x1, y1 in keep_out:
+    if x < x1 and x + text_width > x0 and y < y1 and y + LINE_HEIGHT > y0:
+      x = x1 + MARGIN if (x0 + x1) / 2 < center_x else x0 - MARGIN - text_width
+  x = min(max(x, x_min), x_max)
   return max(x, x_min), y  # a text too wide for the space left starts right of the column anyway
