@@ -17,6 +17,9 @@ struct ControlsStateExt @0x81c2f05a394cf4af {
 struct CarStateExt @0xaedffd8f31e7b55d {
   # dp - ALKA: lkasOn state from carstate (mirrors panda's lkas_on)
   lkasOn @0 :Bool;
+  # dp - the speed limit from the car's own traffic sign recognition (Honda Bosch: the stock camera), in m/s,
+  # 0 = none. Display only: nothing in control reads it.
+  speedLimit @1 :Float32;
 }
 
 struct ModelExt @0xf35cc4560bbf6ec2 {

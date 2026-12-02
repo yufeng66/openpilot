@@ -284,6 +284,9 @@ class CarStateBase(ABC):
     # dp - ALKA: lkas_on state (mirrors panda's lkas_on for Python-panda sync)
     self.lkas_on = False
 
+    # dp - the speed limit the car's own traffic sign recognition shows, in m/s, 0.0 = none (display only, carStateExt)
+    self.speed_limit = 0.0
+
     Q = [[0.0, 0.0], [0.0, 100.0]]
     R = 0.3
     A = [[1.0, DT_CTRL], [0.0, 1.0]]

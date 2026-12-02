@@ -264,6 +264,8 @@ class Car:
     cs_ext = messaging.new_message('carStateExt')
     cs_ext.valid = CS.canValid
     cs_ext.carStateExt.lkasOn = getattr(self.CI.CS, 'lkas_on', False)
+    # dp - the car's own speed limit sign, display only
+    cs_ext.carStateExt.speedLimit = float(getattr(self.CI.CS, 'speed_limit', 0.0))
     self.pm.send('carStateExt', cs_ext)
 
     if RD is not None:

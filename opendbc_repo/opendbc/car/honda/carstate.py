@@ -5,6 +5,7 @@ from opendbc.can import CANDefine, CANParser
 from opendbc.car import Bus, create_button_events, structs
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.honda.hondacan import CanBus
+from opendbc.car.honda.speed_limit_sign import SpeedLimitSignTracker
 from opendbc.car.honda.values import CAR, DBC, STEER_THRESHOLD, HONDA_BOSCH, HONDA_BOSCH_ALT_RADAR, HONDA_BOSCH_CANFD, \
                                                  HONDA_NIDEC_ALT_SCM_MESSAGES, HONDA_BOSCH_RADARLESS, \
                                                  HondaFlags, CruiseButtons, CruiseSettings, GearShifter, CarControllerParams
@@ -119,6 +120,11 @@ class CarState(CarStateBase):
     # request in the carcontroller (always True on every other car)
     self.angle_loop = AngleLoopMonitor(CanBus(CP).lkas) if CP.flags & HondaFlags.EPS_ANGLE_LOOP_FW else None
     self.angle_loop_steer_ready = self.angle_loop is None
+
+    # dp - the speed limit from the stock camera's sign recognition, display only (CarStateBase.speed_limit, fed by
+    # CarInterface.update from the raw frames). The Accord only: the one platform with logs; the value is the number on
+    # the sign read as mph (US car), and other Bosch cars may send the message elsewhere (CAN FD: camera bus)
+    self.speed_limit_sign = SpeedLimitSignTracker(CanBus(CP).pt) if CP.carFingerprint == CAR.HONDA_ACCORD else None
 
   def update(self, can_parsers) -> structs.CarState:
     cp = can_parsers[Bus.pt]

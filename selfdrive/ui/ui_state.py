@@ -61,6 +61,10 @@ class UIState:
         "rawAudioData",
         "controlsStateExt",
         "liveTracks", # dp - for dp_ui_lead
+        # dp - speedLimit from the car's own sign recognition (display only). Nothing here gates on it; the HUD must show
+        # it only when sm.alive['carStateExt'] and sm.valid['carStateExt'] are true and sm.recv_frame['carStateExt'] >= started_frame
+        # (as hud_renderer does for carState): the SubMaster keeps the last message of the previous drive
+        "carStateExt",
       ]
     )
 
