@@ -53,7 +53,7 @@ class AugmentedRoadView(CameraView):
     self.model_renderer = ModelRenderer()
     self._hud_renderer = HudRenderer()
     self.alert_renderer = AlertRenderer()
-    self.driver_state_renderer = DriverStateRenderer()
+    self.driver_state_renderer = DriverStateRenderer(dp_onroad=True)  # dp - onroad: the round gauges may move the icon
 
     # DP border indicator
     self._dp_indicator_show_left = False

@@ -6,6 +6,7 @@ from openpilot.selfdrive.ui import UI_BORDER_SIZE
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.widgets import Widget
+from dragonpilot.selfdrive.ui.onroad.round_gauge import dm_icon_position  # dp
 
 AlertSize = log.SelfdriveState.AlertSize
 
@@ -47,8 +48,9 @@ class ArcData:
 
 
 class DriverStateRenderer(Widget):
-  def __init__(self):
+  def __init__(self, dp_onroad: bool = False):
     super().__init__()
+    self.dp_onroad = dp_onroad  # dp - True for the onroad screen: the round gauges may move the icon there
     # Initial state with NumPy arrays
     self.face_kpts_draw = DEFAULT_FACE_KPTS_3D.copy()
     self.is_active = False
@@ -167,6 +169,10 @@ class DriverStateRenderer(Widget):
     offset = UI_BORDER_SIZE + BTN_SIZE // 2
     self.position_x = self._rect.x + width - offset
     self.position_y = self._rect.y + height - offset
+    # dp - a round gauge layout can take the bottom right corner of the onroad screen (not of the driver camera dialog)
+    dm_pos = dm_icon_position(self._rect) if self.dp_onroad else None
+    if dm_pos is not None:
+      self.position_x, self.position_y = dm_pos
 
     # Pre-calculate the face lines positions
     positioned_keypoints = self.face_keypoints_transformed + np.array([self.position_x, self.position_y])

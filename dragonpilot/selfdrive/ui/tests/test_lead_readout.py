@@ -76,3 +76,43 @@ def test_position_bottom_goes_above_the_chevron():
   _, y = lr.rel_gap_text_position(1000.0, 1000.0, 50.0, 200.0, *RECT, left_reserved=360.0)
   assert y + lr.LINE_HEIGHT <= 1000.0
   assert y >= RECT[1] + lr.MARGIN
+
+
+# keep-out boxes of the round gauges (round_gauge_logic.keep_out_boxes): layout C, speedometer bottom left, tachometer
+# bottom right, each a box of about 512 x 512 px
+LEFT_BOX = (59.0, 531.0, 571.0, 1043.0)
+RIGHT_BOX = (1589.0, 531.0, 2101.0, 1043.0)
+
+
+def test_position_moves_right_of_a_left_gauge():
+  x, y = lr.rel_gap_text_position(300.0, 700.0, 50.0, 200.0, *RECT, left_reserved=0, keep_out=[LEFT_BOX, RIGHT_BOX])
+  assert x == LEFT_BOX[2] + lr.MARGIN and y == 700.0 + 50.0 + lr.GAP_BELOW_CHEVRON
+
+
+def test_position_moves_left_of_a_right_gauge():
+  x, _ = lr.rel_gap_text_position(1800.0, 700.0, 50.0, 200.0, *RECT, left_reserved=0, keep_out=[LEFT_BOX, RIGHT_BOX])
+  assert x == RIGHT_BOX[0] - lr.MARGIN - 200.0
+
+
+def test_position_above_the_gauges_stays():
+  # a lead high in the picture: its line is above the gauge boxes and keeps its place
+  x, y = lr.rel_gap_text_position(300.0, 300.0, 50.0, 200.0, *RECT, left_reserved=0, keep_out=[LEFT_BOX, RIGHT_BOX])
+  assert (x, y) == (200.0, 300.0 + 50.0 + lr.GAP_BELOW_CHEVRON)
+
+
+@pytest.mark.parametrize("layout", ["C", "B"])
+@pytest.mark.parametrize("with_tacho", [True, False])
+def test_position_sweep_stays_clear_of_the_gauges(layout, with_tacho):
+  # chevron tips across the whole content rect, the smallest and the largest chevron, short to long texts: the line is
+  # always on the screen and never on a drawn gauge (with_tacho False: a non-Honda car, only the speedometer is drawn)
+  from dragonpilot.selfdrive.ui.onroad import round_gauge_logic as g
+  boxes = g.keep_out_boxes(g.LAYOUTS[layout], RECT, with_tacho)
+  rx, ry, rw, rh = RECT
+  for text_width in (150.0, 250.0, 350.0):
+    for sz in (15.0 * 2.35, 30.0 * 2.35):  # model_renderer.py: chevron size range
+      for cx in range(int(rx), int(rx + rw) + 1, 15):
+        for cy in range(int(ry), int(ry + rh) + 1, 15):
+          x, y = lr.rel_gap_text_position(cx, cy, sz, text_width, *RECT, left_reserved=0, keep_out=boxes)
+          assert rx <= x and x + text_width <= rx + rw and ry <= y and y + lr.LINE_HEIGHT <= ry + rh, (cx, cy, x, y)
+          for x0, y0, x1, y1 in boxes:
+            assert not (x < x1 and x + text_width > x0 and y < y1 and y + lr.LINE_HEIGHT > y0), (cx, cy, x, y)
