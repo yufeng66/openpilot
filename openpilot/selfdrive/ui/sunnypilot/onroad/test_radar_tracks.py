@@ -192,7 +192,7 @@ class TestRadarTracks(unittest.TestCase):
     polygons = []
     self._patch(radar_tracks.rl, "draw_circle", lambda x, y, radius, color: circles.append((x, radius)))
     self._patch(
-      radar_tracks.rl, "draw_poly",
+      radar_tracks, "draw_poly",
       lambda center, sides, radius, rotation, color: polygons.append((center.x, sides, radius, rotation)),
     )
 
@@ -215,7 +215,7 @@ class TestRadarTracks(unittest.TestCase):
     point.sourceBus = 1
     polygons = []
     self._patch(
-      radar_tracks.rl, "draw_poly",
+      radar_tracks, "draw_poly",
       lambda center, sides, radius, rotation, color: polygons.append((center.x, sides, radius, rotation)),
     )
 

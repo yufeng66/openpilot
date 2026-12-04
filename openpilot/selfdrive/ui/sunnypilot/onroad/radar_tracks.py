@@ -6,9 +6,11 @@ See the LICENSE.md file in the root directory for more details.
 """
 from dataclasses import dataclass
 import math
-import pyray as rl
+import numpy as np
+import raylib_nb as rl
 from opendbc.car.hyundai.radar_interface import RADAR_235_248, RADAR_3A5_3C4
-from openpilot.system.ui.lib.application import FontWeight
+from openpilot.system.ui.lib.application import FontWeight, TextAlignment, TextAlignmentVertical
+from openpilot.system.ui.lib.polygon import draw_polygon
 from openpilot.system.ui.widgets.label import UnifiedLabel
 
 NEUTRAL_COLOR = (255, 255, 255)
@@ -81,17 +83,29 @@ def radar_source_label(source) -> str:
   return f"{prefix}{source.startAddress:X}-{source.endAddress:X}"
 
 
+def regular_polygon_points(center: rl.Vector2, sides: int, radius: float, rotation: float) -> np.ndarray:
+  """Corners of a regular polygon, placed like raylib's DrawPoly: the first corner at `rotation` degrees."""
+  angles = np.deg2rad(rotation + np.arange(sides) * 360.0 / sides)
+  return np.column_stack((center.x + np.cos(angles) * radius, center.y + np.sin(angles) * radius)).astype(np.float32)
+
+
+def draw_poly(center: rl.Vector2, sides: int, radius: float, rotation: float, color: rl.Color) -> None:
+  """Stand-in for rl.draw_poly, which raylib_nb does not bind."""
+  draw_polygon(rl.Rectangle(center.x - radius, center.y - radius, 2 * radius, 2 * radius),
+               regular_polygon_points(center, sides, radius, rotation), color)
+
+
 def draw_radar_source_marker(center: rl.Vector2, radius: float, color: rl.Color, source_index: int,
                              camera_object: bool = False) -> None:
   if camera_object:
-    rl.draw_poly(center, 3, radius, -90.0, color)
+    draw_poly(center, 3, radius, -90.0, color)
     return
   if source_index <= 0:
     rl.draw_circle(int(center.x), int(center.y), radius, color)
     return
   sides = (4, 3, 5, 6)[(source_index - 1) % 4]
   rotation = 45.0 if sides == 4 else -90.0
-  rl.draw_poly(center, sides, radius, rotation, color)
+  draw_poly(center, sides, radius, rotation, color)
 
 
 def radar_track_display(motion_state: int) -> tuple[rl.Color, bool]:
@@ -161,8 +175,8 @@ class RadarTracksStatus:
         font_size=26,
         font_weight=FontWeight.SEMI_BOLD,
         text_color=color,
-        alignment=rl.GuiTextAlignment.TEXT_ALIGN_RIGHT,
-        alignment_vertical=rl.GuiTextAlignmentVertical.TEXT_ALIGN_TOP,
+        alignment=TextAlignment.RIGHT,
+        alignment_vertical=TextAlignmentVertical.TOP,
         wrap_text=False,
       )
 
@@ -197,7 +211,7 @@ class RadarTracksStatus:
     self._set_status(("", "none", "", "", "", ""), (), 0)
 
   def handle_mouse(self, mouse_pos) -> bool:
-    if self._settings_callback is None or not rl.check_collision_point_rec(mouse_pos, self._rect):
+    if self._settings_callback is None or not rl.check_collision_point_rec(rl.Vector2(mouse_pos.x, mouse_pos.y), self._rect):
       return False
 
     self._settings_callback()

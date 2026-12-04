@@ -23,7 +23,6 @@ class LatControlTorqueExt(NeuralNetworkLateralControl, LatControlTorqueExtOverri
     # Store vEgo for update_override_torque_params (which runs before this, next frame)
     self._last_vego = CS.vEgo
     self._ff = ff
-    self._pid = pid
     self._pid_log = pid_log
     self._setpoint = setpoint
     self._measurement = measurement

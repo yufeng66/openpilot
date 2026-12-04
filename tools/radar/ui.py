@@ -1316,7 +1316,7 @@ def draw_text(font, text: str, x: float, y: float, size: float, color: rl.Color 
 
 
 def measure_standalone_text(font, text: str, size: float) -> rl.Vector2:
-  return rl.measure_text_ex(font, text, size, 0)  # noqa: TID251 - standalone raylib tool
+  return rl.measure_text_ex(font, text, size, 0)
 
 
 def fit_overlay_text(font, text: str, size: float, max_width: float) -> str:
@@ -1633,7 +1633,7 @@ def draw_fused_camera_mode(font, road_camera_view: CameraView, wide_camera_view:
   ) if road_hovered_id is None and rl.check_collision_point_rec(mouse_position, wide_content_rect) else None
   current_hovered_id = road_hovered_id if road_hovered_id is not None else wide_hovered_id
   selected_id = retain_selected_track_id(selected_id, None, tracks)
-  if current_hovered_id is not None and rl.is_mouse_button_pressed(rl.MouseButton.MOUSE_BUTTON_LEFT):  # noqa: TID251
+  if current_hovered_id is not None and rl.is_mouse_button_pressed(rl.MouseButton.MOUSE_BUTTON_LEFT):
     selected_id = toggle_selected_track_id(selected_id, current_hovered_id, tracks)
 
   draw_camera_tracks(font, wide_calibration, wide_tracks, wide_content_rect, show_labels, motion_states,
@@ -2038,7 +2038,7 @@ def draw_route_dialog(font, bounds: rl.Rectangle, route: str, cursor_index: int,
   rl.set_mouse_cursor(
     rl.MouseCursor.MOUSE_CURSOR_POINTING_HAND if cancel_hovered or open_hovered else rl.MouseCursor.MOUSE_CURSOR_IBEAM,
   )
-  if rl.is_mouse_button_pressed(rl.MouseButton.MOUSE_BUTTON_LEFT):  # noqa: TID251 - standalone raylib tool
+  if rl.is_mouse_button_pressed(rl.MouseButton.MOUSE_BUTTON_LEFT):
     if cancel_hovered:
       return "cancel"
     if open_hovered:
@@ -2086,7 +2086,7 @@ def draw_replay_timeline(font, bounds: rl.Rectangle, timeline: ReplayTimeline,
   hovered = rl.check_collision_point_rec(mouse_position, timeline_rect)
   download_ratio = float(np.clip(download_current / download_total, 0.0, 1.0)) if download_total > 0 else 1.0
   downloaded_end = timeline.start + duration * download_ratio
-  pressed = hovered and rl.is_mouse_button_pressed(rl.MouseButton.MOUSE_BUTTON_LEFT)  # noqa: TID251
+  pressed = hovered and rl.is_mouse_button_pressed(rl.MouseButton.MOUSE_BUTTON_LEFT)
   if pressed:
     scrub.active = True
 
@@ -2096,7 +2096,7 @@ def draw_replay_timeline(font, bounds: rl.Rectangle, timeline: ReplayTimeline,
     scrub.preview_seconds = timeline.start + scrub_ratio * duration
     seek_second = round(scrub.preview_seconds)
     now = time.monotonic()
-    released = rl.is_mouse_button_released(rl.MouseButton.MOUSE_BUTTON_LEFT)  # noqa: TID251
+    released = rl.is_mouse_button_released(rl.MouseButton.MOUSE_BUTTON_LEFT)
     if (pressed or released
         or (rl.is_mouse_button_down(rl.MouseButton.MOUSE_BUTTON_LEFT)
             and seek_second != scrub.last_seek_second and now - scrub.last_seek_at >= 0.15)):
@@ -2223,7 +2223,7 @@ def draw_replay_control_bar(font, bounds: rl.Rectangle, replay: ManagedReplay, r
     chip_x, chip_rect, hovered = draw_status_chip(font, label, chip_x, chip_y, color, mouse_position)
     if hovered:
       hovered_tooltip = (tooltip, chip_rect)
-      if rl.is_mouse_button_pressed(rl.MouseButton.MOUSE_BUTTON_LEFT):  # noqa: TID251
+      if rl.is_mouse_button_pressed(rl.MouseButton.MOUSE_BUTTON_LEFT):
         clicked_action = action
 
   field_x = chip_x + 2
@@ -2235,9 +2235,9 @@ def draw_replay_control_bar(font, bounds: rl.Rectangle, replay: ManagedReplay, r
   if seek_active and int(time.monotonic() * 2) % 2 == 0:
     cursor_x = field.x + 7 + measure_standalone_text(font, seek_input, 15).x
     rl.draw_line_ex(rl.Vector2(cursor_x + 1, field.y + 4), rl.Vector2(cursor_x + 1, field.y + 22), 1.0, TEXT)
-  if field_hovered and rl.is_mouse_button_pressed(rl.MouseButton.MOUSE_BUTTON_LEFT):  # noqa: TID251
+  if field_hovered and rl.is_mouse_button_pressed(rl.MouseButton.MOUSE_BUTTON_LEFT):
     clicked_action = "seek-focus"
-  elif seek_active and rl.is_mouse_button_pressed(rl.MouseButton.MOUSE_BUTTON_LEFT):  # noqa: TID251
+  elif seek_active and rl.is_mouse_button_pressed(rl.MouseButton.MOUSE_BUTTON_LEFT):
     clicked_action = clicked_action or "seek-blur"
 
   if hovered_tooltip is not None:
@@ -2408,7 +2408,7 @@ def draw_source_status(font, rect: rl.Rectangle, live_tracks, valid: bool, alive
             f"{'Show' if hidden else 'Hide'} {category_count} {action} tracks from {compact_name} on bus {source.bus}",
             tooltip_anchor,
           )
-          if rl.is_mouse_button_pressed(rl.MouseButton.MOUSE_BUTTON_LEFT):  # noqa: TID251
+          if rl.is_mouse_button_pressed(rl.MouseButton.MOUSE_BUTTON_LEFT):
             source_clicked_action = (action, source_key)
       if row == 0:
         fps_x = rect.x + rect.width - fps_size.x - 14
@@ -2466,7 +2466,7 @@ def draw_source_status(font, rect: rl.Rectangle, live_tracks, valid: bool, alive
     chip_x, chip_rect, hovered = draw_status_chip(font, label, chip_x, chip_y, color, mouse_position)
     if hovered:
       hovered_tooltip = (tooltip, chip_rect)
-      if action is not None and rl.is_mouse_button_pressed(rl.MouseButton.MOUSE_BUTTON_LEFT):  # noqa: TID251
+      if action is not None and rl.is_mouse_button_pressed(rl.MouseButton.MOUSE_BUTTON_LEFT):
         clicked_action = action
   rl.set_mouse_cursor(rl.MouseCursor.MOUSE_CURSOR_POINTING_HAND if hovered_tooltip is not None
                       else rl.MouseCursor.MOUSE_CURSOR_DEFAULT)
@@ -2923,7 +2923,7 @@ def ui_thread(addr: str, start_wide: bool = False, start_fused: bool = False, st
       tracks, table_rect, table_scroll, rl.get_mouse_position(),
     )
     if (table_hover_id is not None
-        and rl.is_mouse_button_pressed(rl.MouseButton.MOUSE_BUTTON_LEFT)):  # noqa: TID251 - standalone raylib tool
+        and rl.is_mouse_button_pressed(rl.MouseButton.MOUSE_BUTTON_LEFT)):
       next_selected_id = toggle_selected_track_id(selected_track_id, table_hover_id, tracks)
       if next_selected_id != selected_track_id:
         table_scroll = 0
@@ -3035,7 +3035,7 @@ def ui_thread(addr: str, start_wide: bool = False, start_fused: bool = False, st
       )
     current_hovered_id = camera_hovered_id if camera_hovered_id is not None else top_down_hovered_id
     selected_track_id = retain_selected_track_id(selected_track_id, None, tracks)
-    if current_hovered_id is not None and rl.is_mouse_button_pressed(rl.MouseButton.MOUSE_BUTTON_LEFT):  # noqa: TID251
+    if current_hovered_id is not None and rl.is_mouse_button_pressed(rl.MouseButton.MOUSE_BUTTON_LEFT):
       next_selected_id = toggle_selected_track_id(selected_track_id, current_hovered_id, tracks)
       if next_selected_id != selected_track_id:
         table_scroll = 0

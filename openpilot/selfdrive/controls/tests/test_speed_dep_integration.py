@@ -229,7 +229,11 @@ class TestSpeedDepLimitHandling(unittest.TestCase):
   update_limits() AFTER controlsd has pinned the shared PID to torque-space
   bounds for the jerk/NNLC controllers, which re-anchors integrator anti-windup
   a factor latAccelFactor above steer_max (windup to ~2x steer_max, commanded
-  torque ~2.5x, reproduced 2026-08-23)."""
+  torque ~2.5x, reproduced 2026-08-23).
+
+  Since upstream sunnypilot #2125 the jerk/NNLC controllers keep their own PID
+  and no longer use the base PID, so that failure cannot occur in that form.
+  The rule stays: the speed-dep block sets the limits and reports no change."""
 
   def test_never_reports_changed(self):
     ovr = make_override()
@@ -713,7 +717,11 @@ class TestJerkControllerWindupBounded(unittest.TestCase):
   bounds. Before the fix, the speed-dep changed=True return made
   LatControlTorque.update() re-widen the limits to lat-accel space every frame
   (after controlsd's torque-space pinning), so the integrator wound to ~2x
-  steer_max and the controller returned ~2.5x steer_max."""
+  steer_max and the controller returned ~2.5x steer_max.
+
+  Since upstream sunnypilot #2125 the jerk/NNLC extension runs its own PID
+  instead of sharing lac.pid, so the bounds are checked on the PID that
+  produces the output (_output_pid)."""
 
   LAF, FRIC, SR, WB = 2.5, 0.12, 15.0, 2.7
   FRAMES = 1200  # windup previously exceeded steer_max by frame ~319
@@ -747,6 +755,11 @@ class TestJerkControllerWindupBounded(unittest.TestCase):
       self.addCleanup(p.stop)
     return LatControlTorque(CP.as_reader(), CP_SP, CI, DT_CTRL)
 
+  @staticmethod
+  def _output_pid(lac):
+    ext = lac.extension
+    return ext._pid if (ext._jerk_aware_enabled or ext._nnlc_enabled) else lac.pid
+
   def _run_steady_error(self, lac, v_ego=25.0):
     ext = lac.extension
     n = len(ModelConstants.T_IDXS)
@@ -769,7 +782,7 @@ class TestJerkControllerWindupBounded(unittest.TestCase):
       lac.update_torque_parameters(self.LAF, 0.0, self.FRIC)
       lac.extension.update_limits()
       torque, _, _ = lac.update(True, CS, VM, vehicle_params, False, 0.0006, None, False, 0.15)
-      max_i = max(max_i, abs(lac.pid.i))
+      max_i = max(max_i, abs(self._output_pid(lac).i))
       max_torque = max(max_torque, abs(torque))
     return max_i, max_torque
 
@@ -777,7 +790,8 @@ class TestJerkControllerWindupBounded(unittest.TestCase):
     lac = self._make_controller(jerk_on=True)
     max_i, max_torque = self._run_steady_error(lac)
 
-    assert lac.pid.pos_limit == approx(lac.steer_max), \
+    assert self._output_pid(lac) is lac.extension._pid
+    assert self._output_pid(lac).pos_limit == approx(lac.steer_max), \
       "with the jerk controller armed, speed-dep must not re-widen the torque-space limits"
     assert max_i <= lac.steer_max + 1e-6, f"integrator wound past steer_max: {max_i:.4f}"
     assert max_torque <= lac.steer_max + 1e-6, f"commanded torque exceeded steer_max: {max_torque:.4f}"
@@ -787,6 +801,7 @@ class TestJerkControllerWindupBounded(unittest.TestCase):
     max_i, max_torque = self._run_steady_error(lac)
 
     # stock behavior: limits in lat-accel space, derived from the speed-interpolated params
+    assert self._output_pid(lac) is lac.pid
     assert lac.pid.pos_limit == approx(lac.steer_max * self.LAF), \
       "with the jerk controller off, speed-dep must still apply lat-accel-space limits"
     assert max_torque <= lac.steer_max + 1e-6

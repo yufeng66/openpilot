@@ -29,8 +29,8 @@ class LatControlTorqueExtOverride:
   def update_limits(self):
     # No-op hook for standalone use (tests). In the production mixin
     # (LatControlTorqueExt) the MRO resolves update_limits() to the NNLC/jerk-aware
-    # implementations, which re-pin the shared PID to torque-space bounds when
-    # those toggles are armed.
+    # implementations, which set the torque-space bounds of the extension's own
+    # PID when those toggles are armed.
     pass
 
   def update_override_torque_params(self, torque_params) -> bool:
@@ -41,15 +41,17 @@ class LatControlTorqueExtOverride:
       torque_params.latAccelFactor = float(np.interp(self._last_vego, self._speed_dep_speed_bp, self._speed_dep_lat_accel_factor_bp))
       # floored at zero: a negative friction would flip the friction feedforward
       torque_params.friction = max(float(np.interp(self._last_vego, self._speed_dep_speed_bp, self._speed_dep_friction_bp)), 0.0)
-      # Re-derive the PID limits here and report no change, instead of returning
-      # True: the caller reacts to True with its own update_limits(), which runs
-      # after controlsd has already pinned the shared PID to torque-space bounds
-      # for the jerk/NNLC controllers, re-anchoring integrator anti-windup a
-      # factor latAccelFactor above steer_max (measured: integrator winds to ~2x
-      # steer_max, commanded torque ~2.5x). lac_torque.update_limits() applies
-      # the lat-accel-space bounds for the new params — what the caller's True
-      # branch would have done — and self.update_limits() then re-pins torque
-      # space when jerk/NNLC is armed (no-op otherwise).
+      # Re-derive the base PID limits here and report no change, instead of
+      # returning True. lac_torque.update_limits() applies the lat-accel-space
+      # bounds for the new params, which is what the caller's True branch would
+      # have done. self.update_limits() then sets the torque-space bounds of the
+      # extension's own PID when jerk/NNLC is armed (no-op otherwise).
+      # History: until upstream sunnypilot #2125 the jerk/NNLC controllers used
+      # the base PID and controlsd pinned it to torque-space bounds. The
+      # caller's update_limits() ran after that pin and re-anchored integrator
+      # anti-windup a factor latAccelFactor above steer_max (measured:
+      # integrator winds to ~2x steer_max, commanded torque ~2.5x). Since #2125
+      # those controllers keep their own PID with fixed torque-space limits.
       self.lac_torque.update_limits()
       self.update_limits()
 

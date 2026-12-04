@@ -158,7 +158,7 @@ def draw_loading_overlay(font, lines, camera_texture, top_down_texture, hor_mode
     0.0,
     rl.WHITE,
   )
-  rl.draw_texture(top_down_texture, CAMERA_DRAW_WIDTH, 0, rl.WHITE)  # noqa: TID251
+  rl.draw_texture(top_down_texture, CAMERA_DRAW_WIDTH, 0, rl.WHITE)
 
   if hor_mode:
     panel_width = 620
@@ -817,7 +817,7 @@ def ui_thread(addr, route_entries=None, playback="1.0", data_dir=None, prefix="u
         rl.WHITE,
       )
     else:
-      rl.draw_texture(plot_texture, 0, 300, rl.WHITE)  # noqa: TID251
+      rl.draw_texture(plot_texture, 0, 300, rl.WHITE)
 
     # Convert lid_overlay to RGBA and update top_down texture
     # lid_overlay is (384, 960), need to transpose to (960, 384) for row-major RGBA buffer
@@ -825,7 +825,7 @@ def ui_thread(addr, route_entries=None, playback="1.0", data_dir=None, prefix="u
     if radar_heatmap_mode in ("TOP", "BOTH"):
       overlay_heatmap(lid_rgba[..., :3], radar_heatmap.T, RADAR_HEATMAP_ALPHA)
     rl.update_texture(top_down_texture, rl.ffi.cast("void *", np.ascontiguousarray(lid_rgba).ctypes.data))
-    rl.draw_texture(top_down_texture, CAMERA_DRAW_WIDTH, 0, rl.WHITE)  # noqa: TID251
+    rl.draw_texture(top_down_texture, CAMERA_DRAW_WIDTH, 0, rl.WHITE)
 
     SPACING = 20
     lines = [
