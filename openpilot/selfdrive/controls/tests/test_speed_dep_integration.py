@@ -22,6 +22,7 @@ from openpilot.sunnypilot.selfdrive.controls.lib.latcontrol_torque_ext import La
 from openpilot.sunnypilot.selfdrive.controls.lib.latcontrol_torque_ext_override import LatControlTorqueExtOverride
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_dep_helpers import (FRICTION_REDUCTION_MAX_STEPS, build_speed_dep_bp,
                                                                           friction_reduction_amount, reduce_friction)
+from openpilot.sunnypilot.selfdrive.locationd.torqued_ext import LOW_NODE_MIN_IN_BIN_ESS, MOMENT_SPEED_BIN_CENTERS
 from openpilot.sunnypilot.selfdrive.test.approx import approx
 
 SPEED_DEP_CARS = get_speed_dep_config()
@@ -805,3 +806,180 @@ class TestJerkControllerWindupBounded(unittest.TestCase):
     assert lac.pid.pos_limit == approx(lac.steer_max * self.LAF), \
       "with the jerk controller off, speed-dep must still apply lat-accel-space limits"
     assert max_torque <= lac.steer_max + 1e-6
+
+
+class TestLowSpeedNodes(unittest.TestCase):
+  """The moment grid's 5 and 10 mph nodes (2026-12 road trial). Until a low node is
+  valid the controller's table holds learned nodes only, so below 15 mph it applies
+  the 15 mph node's values as before; once valid, a low node's values apply at and
+  below its speed, interpolated between nodes."""
+
+  SPEEDS_MPH = (3, 5, 8, 10, 12, 15, 20)
+  LAFS = [1.30, 1.46, 1.80, 1.98] + [2.1 + 0.05 * i for i in range(13)]
+  FRICS = [0.214, 0.211, 0.187, 0.159] + [0.14 - 0.004 * i for i in range(13)]
+
+  @staticmethod
+  def _controller(tp_msg):
+    ovr = make_override()
+    with patch(PATCH_GET_SPEED_DEP_CONFIG, return_value={}):
+      LatControlTorqueExt.update_speed_dep_torque(ovr, tp_msg)
+    return ovr
+
+  @staticmethod
+  def _applied(ovr, mph):
+    tp = TorqueParams()
+    ovr._last_vego = mph * 0.44704
+    ovr.update_override_torque_params(tp)
+    return tp.latAccelFactor, tp.friction
+
+  def test_grid_has_the_low_nodes(self):
+    assert np.allclose(np.asarray(MOMENT_SPEED_BIN_CENTERS[:3]) / 0.44704, [5, 10, 15], atol=0.01)
+
+  def test_invalid_low_nodes_hold_the_15mph_values(self):
+    valid = [False, False] + [True] * 15
+    ovr = self._controller(TestUpdateSpeedDepTorqueFallback._make_mock_tp(
+      list(MOMENT_SPEED_BIN_CENTERS), self.LAFS, self.FRICS, valid))
+    assert ovr._speed_dep_speed_bp[0] == MOMENT_SPEED_BIN_CENTERS[2]
+    for mph in (3, 5, 8, 10, 12, 15):
+      assert self._applied(ovr, mph) == approx((1.80, 0.187), atol=1e-6), f"{mph} mph"
+    # node centers are rounded to 1 mm/s, so a whole mph lands a hair off the node
+    assert self._applied(ovr, 20) == approx((1.98, 0.159), atol=1e-4)
+
+  def test_valid_low_nodes_are_used_and_interpolated(self):
+    ovr = self._controller(TestUpdateSpeedDepTorqueFallback._make_mock_tp(
+      list(MOMENT_SPEED_BIN_CENTERS), self.LAFS, self.FRICS, [True] * 17))
+    c = MOMENT_SPEED_BIN_CENTERS
+    for mph in self.SPEEDS_MPH:
+      v = mph * 0.44704
+      exp_laf = float(np.interp(v, c, self.LAFS))
+      exp_fric = float(np.interp(v, c, self.FRICS))
+      assert self._applied(ovr, mph) == approx((exp_laf, exp_fric), atol=1e-6), f"{mph} mph"
+    assert self._applied(ovr, 3)[0] == approx(1.30, atol=1e-6)     # held below the lowest node
+    assert self._applied(ovr, 8)[0] == approx(1.30 + 0.16 * 0.6, atol=1e-3)
+    assert self._applied(ovr, 12)[0] == approx(1.46 + 0.34 * 0.4, atol=1e-3)
+
+  def test_only_the_10mph_node_valid(self):
+    valid = [False, True] + [True] * 15
+    ovr = self._controller(TestUpdateSpeedDepTorqueFallback._make_mock_tp(
+      list(MOMENT_SPEED_BIN_CENTERS), self.LAFS, self.FRICS, valid))
+    for mph in (3, 5, 8, 10):
+      assert self._applied(ovr, mph)[0] == approx(1.46, atol=1e-4), f"{mph} mph"
+
+  @patch(PATCH_PARAMS_TORQUED_EXT)
+  @patch(PATCH_PARAMS_TORQUED)
+  def test_learner_to_controller(self, mock_params_cls, mock_ext_cls):
+    """Real moment learner into the real controller table: learning 15 mph and up
+    leaves the low nodes invalid and the controller holding the 15 mph node; data
+    at 5 and 10 mph then makes them valid and the controller uses them."""
+    from openpilot.selfdrive.locationd.torqued import STEER_BUCKET_BOUNDS, TorqueEstimator
+    mock_params_cls.return_value.get.return_value = None
+    mock_ext_cls.return_value.get_bool.side_effect = lambda k: {
+      'SpeedDependentTorqueToggle': True, 'SpeedDependentTorqueMomentToggle': True,
+      'EnforceTorqueControl': True, 'LiveTorqueParamsRelaxedToggle': True,
+    }.get(k, False)
+    mock_ext_cls.return_value.get.return_value = None
+    CP = MagicMock()
+    CP.brand = 'test'
+    CP.carFingerprint = 'FAKE'
+    CP.lateralTuning.which.return_value = 'torque'
+    CP.lateralTuning.torque.latAccelFactor = 2.0
+    CP.lateralTuning.torque.friction = 0.15
+    with patch(PATCH_GET_SPEED_DEP_CONFIG, return_value={}):
+      est = TorqueEstimator(CP)
+    assert est.speed_bin_centers == MOMENT_SPEED_BIN_CENTERS
+
+    rng = np.random.default_rng(5)
+
+    def feed(vego, slope, n=6):
+      for _ in range(n):
+        for lo, hi in STEER_BUCKET_BOUNDS:
+          for x in np.linspace(lo, hi, 12, endpoint=False):
+            est._on_torque_point(float(x), float(slope * x + rng.normal(0.0, 0.02)), vego)
+
+    for k, c in enumerate(MOMENT_SPEED_BIN_CENTERS[2:]):
+      feed(c, 1.8 + 0.05 * k)
+    for _ in range(100):
+      ltp = est.get_msg().lateralTorqueParameters
+    assert list(ltp.speedBinValid) == [False, False] + [True] * 15
+    ovr = self._controller(ltp)
+    laf15, fric15 = ltp.speedBinLatAccelFactors[2], ltp.speedBinFrictions[2]
+    for mph in (3, 5, 8, 10, 12, 15):
+      assert self._applied(ovr, mph) == approx((laf15, fric15), atol=1e-6), f"{mph} mph"
+
+    # enough in-range weight for the low-node readiness gate (~1 per balanced point)
+    n_low = int(1.5 * LOW_NODE_MIN_IN_BIN_ESS / 96) + 1
+    feed(MOMENT_SPEED_BIN_CENTERS[0], 1.3, n_low)
+    feed(MOMENT_SPEED_BIN_CENTERS[1], 1.45, n_low)
+    for _ in range(100):
+      ltp = est.get_msg().lateralTorqueParameters
+    assert all(ltp.speedBinValid)
+    lafs = list(ltp.speedBinLatAccelFactors)
+    assert lafs[0] < lafs[1] < lafs[2], "low-speed data must pull the low nodes down"
+    assert lafs[0] >= 0.7 * lafs[2] - 1e-6
+    ovr = self._controller(ltp)
+    for mph in self.SPEEDS_MPH:
+      v = mph * 0.44704
+      assert self._applied(ovr, mph)[0] == approx(float(np.interp(v, MOMENT_SPEED_BIN_CENTERS, lafs)), atol=1e-6)
+
+  @patch(PATCH_PARAMS_TORQUED_EXT)
+  @patch(PATCH_PARAMS_TORQUED)
+  def test_low_nodes_apply_only_with_the_15mph_node(self, mock_params_cls, mock_ext_cls):
+    """Real learner into the real controller table, by which nodes pass their own
+    readiness test. A low node is published as valid only while the 15 mph node is
+    valid too; otherwise low nodes learned alone would be the only learned nodes and
+    the nearest-learned rule would apply them at every speed."""
+    from openpilot.selfdrive.locationd.torqued import STEER_BUCKET_BOUNDS, TorqueEstimator
+    mock_params_cls.return_value.get.return_value = None
+    mock_ext_cls.return_value.get_bool.side_effect = lambda k: {
+      'SpeedDependentTorqueToggle': True, 'SpeedDependentTorqueMomentToggle': True,
+      'EnforceTorqueControl': True, 'LiveTorqueParamsRelaxedToggle': True,
+    }.get(k, False)
+    mock_ext_cls.return_value.get.return_value = None
+    CP = MagicMock()
+    CP.brand = 'test'
+    CP.carFingerprint = 'FAKE'
+    CP.lateralTuning.which.return_value = 'torque'
+    CP.lateralTuning.torque.latAccelFactor = 2.0
+    CP.lateralTuning.torque.friction = 0.15
+    with patch(PATCH_GET_SPEED_DEP_CONFIG, return_value={}):
+      est = TorqueEstimator(CP)
+    rng = np.random.default_rng(7)
+    for k, c in enumerate(MOMENT_SPEED_BIN_CENTERS):
+      slope = (1.3, 1.45)[k] if k < 2 else 1.8 + 0.05 * (k - 2)
+      for _ in range(6):
+        for lo, hi in STEER_BUCKET_BOUNDS:
+          for x in np.linspace(lo, hi, 12, endpoint=False):
+            est._on_torque_point(float(x), float(slope * x + rng.normal(0.0, 0.02)), c)
+
+    n = len(MOMENT_SPEED_BIN_CENTERS)
+    cases = {
+      'only 5 mph': [0],
+      'only 10 mph': [1],
+      'both low, not 15 mph': [0, 1],
+      'both low and 20 mph up, not 15 mph': [0, 1] + list(range(3, n)),
+      'nothing': [],
+      'all': list(range(n)),
+    }
+    for name, ready in cases.items():
+      with self.subTest(name), patch.object(est.moment_bank, 'is_valid', return_value=np.isin(np.arange(n), ready)):
+        for _ in range(40):
+          ltp = est.get_msg().lateralTorqueParameters
+        valid = list(ltp.speedBinValid)
+        expected = [i in ready and (i >= 2 or 2 in ready) for i in range(n)]
+        assert valid == expected
+        ovr = self._controller(ltp)
+        learned = [i for i in range(n) if valid[i]]
+        lafs, frics = list(ltp.speedBinLatAccelFactors), list(ltp.speedBinFrictions)
+        for mph in (3, 5, 8, 10, 12, 15, 20, 45, 80):
+          v = mph * 0.44704
+          if learned:
+            exp = (float(np.interp(v, [MOMENT_SPEED_BIN_CENTERS[i] for i in learned], [lafs[i] for i in learned])),
+                   float(np.interp(v, [MOMENT_SPEED_BIN_CENTERS[i] for i in learned], [frics[i] for i in learned])))
+          else:
+            exp = (ltp.latAccelFactorFiltered, ltp.frictionCoefficientFiltered)
+          assert self._applied(ovr, mph) == approx(exp, atol=1e-6), f"{name}, {mph} mph"
+        if name == 'all':
+          assert self._applied(ovr, 5)[0] == approx(lafs[0], atol=1e-4)
+        elif 2 not in ready:
+          # the low nodes' values reach no speed
+          assert all(abs(self._applied(ovr, mph)[0] - lafs[0]) > 1e-3 for mph in (5, 45, 80))

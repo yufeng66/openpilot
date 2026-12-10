@@ -25,14 +25,53 @@ ALLOWED_CARS = ['toyota', 'hyundai', 'rivian', 'honda']
 DEFAULT_SPEED_BIN_BOUNDS = [(5, 8), (8, 12), (12, 18), (18, 24), (24, 29), (29, 35), (35, 40)]
 DEFAULT_SPEED_BIN_CENTERS = [6.5, 10.0, 15.0, 21.0, 26.5, 32.0, 37.5]
 
-# Moment-mode default bins: a uniform 5-mph grid (15-85 mph). Highway cruise
+# Moment-mode default bins: a uniform 5-mph grid (5-85 mph). Highway cruise
 # speeds cluster on 5-mph multiples (posted limits, long-press cruise steps), so
 # nodes centered on that lattice accrue in-bin evidence at exactly the speeds
 # drivers actually hold, and the nearest-learned clamp is never more than
 # ~2.5 mph from a learned node. Only viable with the moment store: the point
 # store at this bin count would starve on ~1/15 of the data per bin, so point
 # mode keeps the coarse DEFAULT bins.
-MOMENT_SPEED_BIN_CENTERS = [round(mph * 0.44704, 3) for mph in range(15, 90, 5)]
+# The 5 and 10 mph nodes were added 2026-12 as a road trial (the grid was 15-85
+# mph before): logged drives fit a clearly lower latAccelFactor there than the
+# 15 mph value the controller used to hold below 15 mph. See
+# LOW_NODE_MIN_LAF_RATIO for their bounds; a cache of the older grid migrates.
+MOMENT_SPEED_BIN_CENTERS = [round(mph * 0.44704, 3) for mph in range(5, 90, 5)]
+# Lowest speed the moment learner accepts: half a node spacing below the 5 mph
+# node, so the midpoint rule gives that node 2.5-7.5 mph. Point mode and TOML
+# grids keep the 5 m/s edge of DEFAULT_SPEED_BIN_BOUNDS.
+MOMENT_MIN_SPEED = 2.5 * 0.44704
+# Points below the old lower edge feed only the nodes below 15 mph. The edge was
+# there because the steer -> lateral acceleration relation below it is a
+# different regime, so the 15-85 mph nodes keep receiving exactly the points
+# they did before the low nodes existed: the low-speed trial must not move the
+# values that are known to work, nor the 15 mph reference of their bound.
+MOMENT_LOW_NODE_ONLY_BELOW = DEFAULT_SPEED_BIN_BOUNDS[0][0]
+
+# Nodes below 15 mph may not apply a latAccelFactor below this share of the
+# 15 mph node's applied value. Below ~17 mph the learner's lateral acceleration
+# (vEgo * yaw_rate - g * sin(roll)) is almost all road roll, and the command
+# there is mostly the controller's own roll compensation plus the proportional
+# term, both divided by the latAccelFactor in use. So these nodes partly fit the
+# controller's own output: when the wheel weaves, a lower value gives larger
+# torque swings, which fit to a still lower value, and without a bound that can
+# run down to MOMENT_MIN_LAT_ACCEL_FACTOR. The same self-reference works
+# upwards (a higher value gives smaller torque swings), so they may not apply
+# more than LOW_NODE_MAX_LAF_RATIO of it either; their friction may not exceed
+# the 15 mph node's. Grids without a 15 mph node (the point-mode default) get
+# no bound.
+LOW_NODE_MIN_LAF_RATIO = 0.70
+LOW_NODE_MAX_LAF_RATIO = 1.0
+LOW_NODE_REF_SPEED = round(15 * 0.44704, 3)  # the 15 mph node
+# Readiness for nodes below 15 mph: in-range weight a node needs before it is
+# applied (MOMENT_MIN_IN_BIN_ESS for the others). Low-speed data comes slowly
+# and is mostly roll, so at the general gate these nodes went valid on seconds
+# of in-range data and their first values swung widely (replay of the car's cache
+# plus the December 2026 drives: 10 mph latAccelFactor 2.44 -> 1.29 within two
+# drives, 5 mph friction down to 0.03). At 1000 the same replay first applies
+# them in the 9th/10th drive; the 10 mph latAccelFactor still moves 15 %, with
+# the 15 mph node it is bound to.
+LOW_NODE_MIN_IN_BIN_ESS = 1000.0
 
 # --- Moment-matrix learner (experimental, SpeedDependentTorqueMomentToggle) ---
 # Tuned offline against 39k C3 points (untracked/learner_analysis_2026-08-09).
@@ -49,7 +88,10 @@ MOMENT_SPEED_BIN_CENTERS = [round(mph * 0.44704, 3) for mph in range(15, 90, 5)]
 MOMENT_ESS_CAP = 24000.0
 MOMENT_DENSITY_CEILING = 7.0    # max inverse-density up-weight, at MOMENT_DENSITY_CEILING_V[0] and below
 MOMENT_DENSITY_CEILING_HI = 15.0  # ... and at MOMENT_DENSITY_CEILING_V[1] and above
-MOMENT_DENSITY_CEILING_V = (MOMENT_SPEED_BIN_CENTERS[0], MOMENT_SPEED_BIN_CENTERS[-1])
+# 15 and 85 mph, the ends of the grid the ramp was tuned on. Kept as values, not
+# derived from the grid, so adding the 5/10 mph nodes left every other node's
+# ceiling unchanged; the new nodes sit below the low anchor and get its ceiling.
+MOMENT_DENSITY_CEILING_V = (round(15 * 0.44704, 3), round(85 * 0.44704, 3))
 MOMENT_DENSITY_FLOOR = 0.1      # min down-weight for over-represented steer ranges
 MOMENT_SPEED_KERNEL_H = 3.0     # m/s, Gaussian speed kernel width
 MOMENT_KERNEL_MIN = 0.01        # ignore bins further than ~3 kernel widths away
@@ -86,7 +128,7 @@ def moment_density_ceiling(centers):
   the bin's effective sample size (Kish ESS ~15% of raw evidence at ceiling 30 vs
   ~23% at 15, measured on the same cache).
 
-  The anchors are absolute speeds — the default grid's ends — deliberately NOT
+  The anchors are absolute speeds — 15 and 85 mph — deliberately NOT
   re-derived from the grid actually in use: the distribution narrowing is a
   property of road speed, so the same speed must get the same ceiling whatever
   grid spans it. np.interp clamps outside the anchors, so a TOML speed_bp grid
@@ -94,6 +136,18 @@ def moment_density_ceiling(centers):
   """
   return np.interp(np.asarray(centers, dtype=float), MOMENT_DENSITY_CEILING_V,
                    (MOMENT_DENSITY_CEILING, MOMENT_DENSITY_CEILING_HI))
+
+
+def is_low_node(centers):
+  """Nodes centered below the 15 mph node's speed. By speed, like the density
+  ceiling, so the single-node reference and the bank agree."""
+  return np.asarray(centers, dtype=float) < LOW_NODE_REF_SPEED - 0.01
+
+
+def moment_min_in_bin_ess(centers):
+  """Per-node in-range weight for readiness: LOW_NODE_MIN_IN_BIN_ESS for the
+  nodes below 15 mph, MOMENT_MIN_IN_BIN_ESS from it up."""
+  return np.where(is_low_node(centers), LOW_NODE_MIN_IN_BIN_ESS, MOMENT_MIN_IN_BIN_ESS)
 
 
 class SpeedBinMoment:
@@ -134,6 +188,7 @@ class SpeedBinMoment:
     if density_ceiling is None:
       density_ceiling = float(moment_density_ceiling(center)) if center is not None else MOMENT_DENSITY_CEILING
     self.density_ceiling = float(density_ceiling)
+    self.min_in_bin_ess = float(moment_min_in_bin_ess(center)) if center is not None else MOMENT_MIN_IN_BIN_ESS
     self.M = np.zeros((3, 3))
     self.S = 0.0
     self.S_in = 0.0  # weight that came from inside this bin's own speed range
@@ -185,7 +240,7 @@ class SpeedBinMoment:
     for the slope to be identifiable, and coverage of every inner steer bucket
     (edges exempt, matching the relaxed min-bucket profile). The fitted value stays
     neighbour-informed either way — this only gates when it is applied."""
-    if self.S < MOMENT_MIN_ESS or self.S_in < MOMENT_MIN_IN_BIN_ESS or self.x_std() < MOMENT_MIN_XSTD:
+    if self.S < MOMENT_MIN_ESS or self.S_in < self.min_in_bin_ess or self.x_std() < MOMENT_MIN_XSTD:
       return False
     return bool((self.dens[1:-1] >= MOMENT_MIN_BUCKET_ESS).all())
 
@@ -281,6 +336,8 @@ class SpeedBinMomentBank:
     # scalar override broadcasts, and a wrong-length array fails here, not silently
     self.density_ceiling = (moment_density_ceiling(self.centers) if density_ceiling is None else
                             np.broadcast_to(np.asarray(density_ceiling, dtype=float), (self.n,)).copy())
+    self.min_in_bin_ess = moment_min_in_bin_ess(self.centers)
+    self.low_node = is_low_node(self.centers)
     self.M = np.zeros((self.n, 3, 3))
     self.S = np.zeros(self.n)
     self.S_in = np.zeros(self.n)
@@ -299,6 +356,11 @@ class SpeedBinMomentBank:
       return  # outside the tracked steer range, which upstream drops as well
     k = np.exp(-0.5 * ((vego - self.centers) / MOMENT_SPEED_KERNEL_H) ** 2)
     k = np.where(k >= MOMENT_KERNEL_MIN, k, 0.0)
+    # below the old lower edge only the low nodes take part (see
+    # MOMENT_LOW_NODE_ONLY_BELOW); the other rows stay untouched, the counter
+    # rescale included, so their state is bit-identical to a bank without them
+    takes = self.low_node if vego < MOMENT_LOW_NODE_ONLY_BELOW else True
+    k = np.where(takes, k, 0.0)
     # inverse-density up/down-weight per bin, read before this point advances
     # the counters (mirrors SpeedBinMoment._density_weight exactly)
     totals = self.dens.sum(axis=1)
@@ -307,7 +369,7 @@ class SpeedBinMomentBank:
                     MOMENT_DENSITY_FLOOR, self.density_ceiling)
     self.dens[:, b] += k
     totals = self.dens.sum(axis=1)
-    self.dens *= np.where(totals > self.ess_cap,
+    self.dens *= np.where((totals > self.ess_cap) & takes,
                           self.ess_cap / np.maximum(totals, 1e-12), 1.0)[:, None]
     p = np.array([steer, 1.0, lateral_acc])
     self.M += w[:, None, None] * np.outer(p, p)
@@ -327,7 +389,7 @@ class SpeedBinMomentBank:
 
   def is_valid(self):
     """Vector of per-bin validity, same gates as the reference."""
-    ok = (self.S >= MOMENT_MIN_ESS) & (self.S_in >= MOMENT_MIN_IN_BIN_ESS) \
+    ok = (self.S >= MOMENT_MIN_ESS) & (self.S_in >= self.min_in_bin_ess) \
          & (self.x_std() >= MOMENT_MIN_XSTD)
     return ok & (self.dens[:, 1:-1] >= MOMENT_MIN_BUCKET_ESS).all(axis=1)
 
@@ -484,12 +546,14 @@ class TorqueEstimatorExt:
   # --- Speed-binned learning hooks (called from TorqueEstimator) ---
 
   @staticmethod
-  def _centers_to_bounds(centers):
+  def _centers_to_bounds(centers, lower_edge=None):
     """Derive bin bounds from centers using midpoints between consecutive centers.
-    First bin starts at default lower edge (5 m/s), last bin ends at default upper edge (40 m/s)."""
+    First bin starts at lower_edge (default: the default lower edge, 5 m/s), last bin ends at default upper edge (40 m/s)."""
+    if lower_edge is None:
+      lower_edge = DEFAULT_SPEED_BIN_BOUNDS[0][0]
     bounds = []
     for i, c in enumerate(centers):
-      lo = DEFAULT_SPEED_BIN_BOUNDS[0][0] if i == 0 else (centers[i - 1] + c) / 2
+      lo = lower_edge if i == 0 else (centers[i - 1] + c) / 2
       hi = DEFAULT_SPEED_BIN_BOUNDS[-1][1] if i == len(centers) - 1 else (c + centers[i + 1]) / 2
       bounds.append((lo, hi))
     return bounds
@@ -513,7 +577,7 @@ class TorqueEstimatorExt:
       # 5-mph grid, the point store does not, so each mode carries its own
       # default. The centers mismatch also makes cross-mode caches self-reject.
       self.speed_bin_centers = list(MOMENT_SPEED_BIN_CENTERS)
-      self.speed_bin_bounds = self._centers_to_bounds(self.speed_bin_centers)
+      self.speed_bin_bounds = self._centers_to_bounds(self.speed_bin_centers, MOMENT_MIN_SPEED)
     else:
       self.speed_bin_bounds = list(DEFAULT_SPEED_BIN_BOUNDS)
       self.speed_bin_centers = list(DEFAULT_SPEED_BIN_CENTERS)
@@ -603,20 +667,35 @@ class TorqueEstimatorExt:
             cloudlog.info("speed-dep: cache from different car or version, restarting learning")
             return
       n_bins = len(self.speed_bin_bounds)
-      # Reject cache from a different config (e.g. TOML update changed bin
-      # centers, or the other learner mode's bin count)
+      # Map cached nodes onto today's by center; a cache that does not fit the
+      # node list (see _cache_node_map) restarts learning
       cached_centers = list(cache_ltp.speedBinCenters)
-      if len(cached_centers) != n_bins or not np.allclose(cached_centers, self.speed_bin_centers, atol=0.01):
+      node_map = self._cache_node_map(cached_centers)
+      if node_map is None:
         cloudlog.info("speed-dep: config changed, restarting learning")
         return
-      if (len(cache_ltp.speedBinLatAccelFactors) == n_bins and
-          len(cache_ltp.speedBinFrictions) == n_bins):
-        for i in range(n_bins):
-          self.speed_bin_filtered[i]['latAccelFactor'].x = cache_ltp.speedBinLatAccelFactors[i]
-          self.speed_bin_filtered[i]['frictionCoefficient'].x = cache_ltp.speedBinFrictions[i]
-        if len(cache_ltp.speedBinPoints) == n_bins:
-          for i in range(n_bins):
-            rows = cache_ltp.speedBinPoints[i]
+      n_cached = len(node_map)
+      if n_cached != n_bins:
+        cloudlog.info(f"speed-dep: loading {n_cached} cached nodes into {n_bins}, the others start at the seed")
+      if (len(cache_ltp.speedBinLatAccelFactors) == n_cached and
+          len(cache_ltp.speedBinFrictions) == n_cached):
+        loaded = []
+        for j, i in enumerate(node_map):
+          laf, fric = cache_ltp.speedBinLatAccelFactors[j], cache_ltp.speedBinFrictions[j]
+          # A non-finite value would be published as learned and turn the
+          # controller's integrator NaN. The device never writes one, but a
+          # hand-made cache could: that node keeps its seed and relearns.
+          if not (math.isfinite(laf) and math.isfinite(fric)):
+            cloudlog.warning(f"speed-dep: cached node {j} not finite, relearning it")
+            continue
+          self.speed_bin_filtered[i]['latAccelFactor'].x = laf
+          self.speed_bin_filtered[i]['frictionCoefficient'].x = fric
+          loaded.append((j, i))
+        # the cache may hold low-node values from before the 15 mph node moved
+        self._clamp_low_nodes()
+        if len(cache_ltp.speedBinPoints) == n_cached:
+          for j, i in loaded:
+            rows = cache_ltp.speedBinPoints[j]
             # Point rows are [steer, latAccel] pairs; a moment cache is a single
             # wider row. A cache written by the other mode (or an older row
             # layout — load_cache checks the exact width) is silently dropped
@@ -632,6 +711,31 @@ class TorqueEstimatorExt:
     except Exception:
       cloudlog.exception("speed-dep: failed to restore cache")
 
+  def _cache_node_map(self, cached_centers):
+    """Configured node index for each cached node, or None when the cache must not load.
+
+    The same node list loads one to one. The moment learner also loads a cache
+    whose every node is one of today's nodes, so adding nodes to the grid (the
+    5 and 10 mph nodes, 2026-12) keeps what the others learned: each cached node
+    goes to the node with the same center and the added nodes start at the seed.
+    A moment row holds only its own node's state, so it loads unchanged. The
+    point store keeps the strict rule."""
+    n_bins = len(self.speed_bin_centers)
+    if len(cached_centers) == n_bins and np.allclose(cached_centers, self.speed_bin_centers, atol=0.01):
+      return list(range(n_bins))
+    if not self.moment_learner or not cached_centers:
+      return None
+    node_map = []
+    for c in cached_centers:
+      hits = np.flatnonzero(np.isclose(self.speed_bin_centers, c, atol=0.01))
+      if len(hits) != 1:
+        return None
+      node_map.append(int(hits[0]))
+    # strictly increasing: same order, and no configured node takes two cached rows
+    if any(b <= a for a, b in zip(node_map[:-1], node_map[1:], strict=True)):
+      return None
+    return node_map
+
   def _estimate_params_moment(self):
     """Fit each bin straight from its moment matrix.
 
@@ -645,12 +749,14 @@ class TorqueEstimatorExt:
     converged near the fit and the fallback→learned switch is seamless.
 
     latAccelFactor is additionally floored: it is a divisor in the controller,
-    and the relaxed sanity window's lower clip bound is 0.0."""
+    and the relaxed sanity window's lower clip bound is 0.0. Nodes below 15 mph
+    also take the low-node bounds (see _finish_low_nodes)."""
     from openpilot.selfdrive.locationd.torqued import FRICTION_FACTOR
 
     bank = self.moment_bank
     valid_all = bank.is_valid()
     slopes, frictions, fit_ok = bank.fit(FRICTION_FACTOR)
+    limits = self._low_node_limits()
     results = []
     for i in range(bank.n):
       if not fit_ok[i]:
@@ -663,17 +769,90 @@ class TorqueEstimatorExt:
         continue
 
       valid = bool(valid_all[i])
-      factor_lo, factor_hi = self.speed_bin_lat_accel_factor_bounds[i]
-      fric_lo, fric_hi = self.speed_bin_friction_bounds[i]
-      factor_lo = max(factor_lo, MOMENT_MIN_LAT_ACCEL_FACTOR)
-      factor_hi = max(factor_hi, factor_lo)
+      (factor_lo, factor_hi), (fric_lo, fric_hi) = self._node_windows(i, limits)
       for key, value, lo, hi in (('latAccelFactor', float(slopes[i]), factor_lo, factor_hi),
                                  ('frictionCoefficient', float(frictions[i]), fric_lo, fric_hi)):
         self.speed_bin_filtered[i][key].update_alpha(MOMENT_FILTER_DECAY)
         self.speed_bin_filtered[i][key].update(float(np.clip(value, lo, hi)))
       self._speed_bin_last_valid[i] = valid
       results.append((i, valid))
-    return results
+    return self._finish_low_nodes(results)
+
+  def _low_node_indices(self):
+    """(index of the 15 mph node, indices of the nodes below it), or (None, [])
+    for a grid without a 15 mph node (the point-mode default), which gets no
+    low-node bounds."""
+    centers = self.speed_bin_centers
+    ref = next((j for j, c in enumerate(centers) if abs(c - LOW_NODE_REF_SPEED) <= 0.01), None)
+    if ref is None:
+      return None, []
+    return ref, [i for i, c in enumerate(centers) if c < centers[ref]]
+
+  def _low_node_limits(self):
+    """{node below 15 mph: (latAccelFactor low, high, friction high)} against the
+    15 mph node's applied (filtered) values as they stand now.
+
+    The reference is the 15 mph node's applied value, valid or not: it exists
+    from the first estimate (the seed until that node has data), it is what the
+    node publishes once valid, and it does not come from the nodes it bounds.
+    The latAccelFactor stays within [LOW_NODE_MIN_LAF_RATIO, LOW_NODE_MAX_LAF_RATIO]
+    of it, the friction at or under it (the low-speed friction fit measures
+    mostly road-roll scatter). A non-finite reference bounds nothing."""
+    ref, low = self._low_node_indices()
+    if ref is None:
+      return {}
+    ref_laf = float(self.speed_bin_filtered[ref]['latAccelFactor'].x)
+    ref_fric = float(self.speed_bin_filtered[ref]['frictionCoefficient'].x)
+    laf_lo, laf_hi = -math.inf, math.inf
+    if math.isfinite(ref_laf) and ref_laf > 0.0:
+      laf_lo, laf_hi = LOW_NODE_MIN_LAF_RATIO * ref_laf, LOW_NODE_MAX_LAF_RATIO * ref_laf
+    fric_hi = ref_fric if math.isfinite(ref_fric) else math.inf
+    return dict.fromkeys(low, (laf_lo, laf_hi, fric_hi))
+
+  @staticmethod
+  def _narrow(lo, hi, b_lo, b_hi):
+    """[lo, hi] narrowed to [b_lo, b_hi]. The window wins where they do not
+    overlap, so the result never leaves it and never inverts."""
+    lo2 = max(lo, min(b_lo, hi))
+    return lo2, min(hi, max(b_hi, lo2))
+
+  def _node_windows(self, i, limits):
+    """The node's clip windows (latAccelFactor, friction): the sanity window,
+    in moment mode the latAccelFactor floor, and for a node below 15 mph the
+    low-node limits."""
+    factor_lo, factor_hi = self.speed_bin_lat_accel_factor_bounds[i]
+    fric_lo, fric_hi = self.speed_bin_friction_bounds[i]
+    if self.moment_learner:
+      factor_lo = max(factor_lo, MOMENT_MIN_LAT_ACCEL_FACTOR)
+      factor_hi = max(factor_hi, factor_lo)
+    if i in limits:
+      b_lo, b_hi, b_fric = limits[i]
+      factor_lo, factor_hi = self._narrow(factor_lo, factor_hi, b_lo, b_hi)
+      fric_lo, fric_hi = self._narrow(fric_lo, fric_hi, -math.inf, b_fric)
+    return (factor_lo, factor_hi), (fric_lo, fric_hi)
+
+  def _clamp_low_nodes(self):
+    """Clamp the low nodes' filter state into their windows against the 15 mph
+    node's values as they stand now. The fit clip alone is not enough: it uses
+    the reference from before the pass, and both filters lag, so the published
+    ratio could sit under the bound for seconds."""
+    limits = self._low_node_limits()
+    for i in limits:
+      for key, (lo, hi) in zip(('latAccelFactor', 'frictionCoefficient'), self._node_windows(i, limits), strict=True):
+        f = self.speed_bin_filtered[i][key]
+        f.x = float(np.clip(f.x, lo, hi))
+
+  def _finish_low_nodes(self, results):
+    """End of an estimate pass: clamp the low nodes against this pass's 15 mph
+    values, and publish a low node as valid only while the 15 mph node is valid
+    too. Without that, low nodes learned alone would be the only learned nodes,
+    and the controller's nearest-learned rule would apply them at every speed."""
+    ref, low = self._low_node_indices()
+    if ref is None:
+      return results
+    self._clamp_low_nodes()
+    ref_valid = dict(results)[ref]
+    return [(i, valid and (ref_valid or i not in low)) for i, valid in results]
 
   def _estimate_params_speed_binned(self):
     """Run independent SVD fit per speed bin. Resets bin on NaN with valid data."""
@@ -683,6 +862,7 @@ class TorqueEstimatorExt:
     from openpilot.selfdrive.locationd.torqued import TorqueBuckets, STEER_BUCKET_BOUNDS, \
       POINTS_PER_BUCKET, FRICTION_FACTOR, FIT_POINTS_TOTAL, slope2rot, MIN_FILTER_DECAY, MAX_FILTER_DECAY
 
+    limits = self._low_node_limits()
     results = []
     for i, bucket in enumerate(self.speed_bin_points):
       if not bucket.is_calculable():
@@ -703,8 +883,7 @@ class TorqueEstimatorExt:
         _, spread = np.matmul(points[:, [0, 2]], slope2rot(slope)).T
         friction_coeff = np.std(spread) * FRICTION_FACTOR
         if not any(np.isnan(val) for val in [slope, friction_coeff]):
-          factor_lo, factor_hi = self.speed_bin_lat_accel_factor_bounds[i]
-          fric_lo, fric_hi = self.speed_bin_friction_bounds[i]
+          (factor_lo, factor_hi), (fric_lo, fric_hi) = self._node_windows(i, limits)
           self.speed_bin_decays[i] = min(self.speed_bin_decays[i] + DT_MDL, MAX_FILTER_DECAY)  # slow down filter over time
           self.speed_bin_filtered[i]['latAccelFactor'].update(np.clip(slope, factor_lo, factor_hi))
           self.speed_bin_filtered[i]['latAccelFactor'].update_alpha(self.speed_bin_decays[i])
@@ -725,7 +904,7 @@ class TorqueEstimatorExt:
         self._speed_bin_last_len[i] = 0
       self._speed_bin_last_valid[i] = False
       results.append((i, False))
-    return results
+    return self._finish_low_nodes(results)
 
   def _extend_msg(self, ltp, with_points):
     """Appends per-bin values to the cereal msg. with_points=True on cache writes (every 60s)."""
