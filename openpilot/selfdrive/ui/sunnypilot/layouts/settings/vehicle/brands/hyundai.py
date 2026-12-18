@@ -69,12 +69,16 @@ class HyundaiSettings(BrandSettings):
 
     stock_like_desc = tr("Test feature. sunnypilot drives the cruise like the car's own adaptive cruise: it uses only the front radar " +
                          "and the car's camera, not the sunnypilot driving model. It does not brake for standing cars at highway speed. " +
-                         "Needs sunnypilot Longitudinal Control (Alpha) and full radar tracks. Applies at the next drive.")
-    stock_like_disabled = not ui_state.is_offroad() or not long_enabled
+                         "Needs sunnypilot Longitudinal Control (Alpha) and Radar Tracks set to full radar; without the radar's " +
+                         "track messages the car stays on the normal cruise. Applies at the next drive.")
+    full_radar = int(ui_state.params.get("RadarTracks", return_default=True) or 0) == 2
+    stock_like_disabled = not ui_state.is_offroad() or not long_enabled or not full_radar
     if not ui_state.is_offroad():
       stock_like_desc = tr("This feature is unavailable while the car is onroad.")
     elif not long_enabled:
       stock_like_desc = tr("This feature is unavailable because sunnypilot Longitudinal Control (Alpha) is not enabled.")
+    elif not full_radar:
+      stock_like_desc = tr("This feature is unavailable because Radar Tracks is not set to full radar.")
     self.stock_like_acc_toggle.action_item.set_enabled(not stock_like_disabled)
     self.stock_like_acc_toggle.set_description(stock_like_desc)
     self.stock_like_acc_toggle.show_description(True)
