@@ -1,0 +1,160 @@
+"""
+Fork Features: the settings this fork adds on top of stock sunnypilot, in one panel.
+
+Each setting keeps its param key, labels, choices and enable/visibility rules from where it lived before.
+"""
+from collections.abc import Callable
+
+import raylib_nb as rl
+from openpilot.common.params import Params
+from openpilot.selfdrive.ui.ui_state import ui_state
+from openpilot.sunnypilot.selfdrive.controls.lib.speed_dep_helpers import FRICTION_REDUCTION_MAX_STEPS, friction_reduction_amount
+from openpilot.system.ui.lib.application import gui_app, FontWeight
+from openpilot.system.ui.lib.multilang import tr
+from openpilot.system.ui.lib.text_measure import measure_text_cached
+from openpilot.system.ui.sunnypilot.lib.styles import style
+from openpilot.system.ui.sunnypilot.widgets.list_view import toggle_item_sp, option_item_sp, multiple_button_item_sp
+from openpilot.system.ui.widgets import Widget
+from openpilot.system.ui.widgets.scroller_tici import Scroller
+
+HEADER_HEIGHT = 100
+HEADER_FONT_SIZE = 42
+HINT_HEIGHT = 80
+HINT_FONT_SIZE = 36
+
+
+class SectionHeader(Widget):
+  def __init__(self, title: Callable[[], str], visible: bool | Callable[[], bool] = True):
+    super().__init__()
+    self._title = title
+    self._font = gui_app.font(FontWeight.BOLD)
+    self._rect = rl.Rectangle(0, 0, 0, HEADER_HEIGHT)
+    self.set_visible(visible)
+
+  def set_parent_rect(self, parent_rect: rl.Rectangle) -> None:
+    super().set_parent_rect(parent_rect)
+    self._rect.width = parent_rect.width
+
+  def _render(self, _):
+    text = self._title()
+    text_size = measure_text_cached(self._font, text, HEADER_FONT_SIZE)
+    pos = rl.Vector2(self._rect.x + style.ITEM_PADDING, self._rect.y + self._rect.height - text_size.y - style.ITEM_PADDING / 2)
+    rl.draw_text_ex(self._font, text, pos, HEADER_FONT_SIZE, 0, style.ITEM_TEXT_VALUE_COLOR)
+
+
+class SectionHint(Widget):
+  def __init__(self, text: Callable[[], str], visible: bool | Callable[[], bool] = True):
+    super().__init__()
+    self._text = text
+    self._font = gui_app.font(FontWeight.NORMAL)
+    self._rect = rl.Rectangle(0, 0, 0, HINT_HEIGHT)
+    self.set_visible(visible)
+
+  def set_parent_rect(self, parent_rect: rl.Rectangle) -> None:
+    super().set_parent_rect(parent_rect)
+    self._rect.width = parent_rect.width
+
+  def _render(self, _):
+    text = self._text()
+    text_size = measure_text_cached(self._font, text, HINT_FONT_SIZE)
+    pos = rl.Vector2(self._rect.x + style.ITEM_PADDING, self._rect.y + (self._rect.height - text_size.y) / 2)
+    rl.draw_text_ex(self._font, text, pos, HINT_FONT_SIZE, 0, style.ITEM_TEXT_VALUE_COLOR)
+
+
+class ForkFeaturesLayout(Widget):
+  def __init__(self):
+    super().__init__()
+    self._params = Params()
+    items = self._initialize_items()
+    self._scroller = Scroller(items, line_separator=True, spacing=0)
+
+  def _initialize_items(self):
+    # Steering: moved from Steering -> Customize Torque Params
+    self._speed_dep_toggle = toggle_item_sp(
+      param="SpeedDependentTorqueToggle",
+      title=lambda: tr("Speed-Dependent Self-Tune (Beta)"),
+      description=lambda: tr("Learns separate torque parameters at different speeds. " +
+                             "Improves steering at both low and high speeds for supported cars."),
+    )
+    self._moment_learner_toggle = toggle_item_sp(
+      param="SpeedDependentTorqueMomentToggle",
+      title=lambda: tr("Moment-Matrix Learner (Experimental)"),
+      description=lambda: tr("Replaces the speed-dependent learner's stored sample buckets with a running " +
+                             "moment matrix. Learns each speed range faster, and lets the highest speed " +
+                             "range be informed by neighbouring speeds instead of waiting to fill on its own."),
+    )
+    self._friction_reduction = option_item_sp(
+      title=lambda: tr("Friction Reduction"),
+      param="FrictionReduction",
+      description=lambda: tr("Reduces the learned friction used by the controller, which can make steering feel " +
+                             "smoother. Each step subtracts 0.005 from the speed-dependent learned friction, " +
+                             "never going below zero. Adjustable while driving; takes effect within a few seconds."),
+      min_value=0,
+      max_value=FRICTION_REDUCTION_MAX_STEPS,
+      value_change_step=1,
+      label_callback=(lambda x: tr("Off") if x == 0 else f"-{friction_reduction_amount(x):.3f}"),
+    )
+
+    # Radar: moved from Toggles
+    self._radar_tracks_setting = multiple_button_item_sp(
+      lambda: tr("Radar Tracks"),
+      "",
+      buttons=[lambda: tr("Off"), lambda: tr("Lead Only"), lambda: tr("Full Radar")],
+      button_width=250,
+      callback=self._set_radar_tracks,
+      selected_index=self._params.get("RadarTracks", return_default=True),
+    )
+    self._draw_radar_tracks_toggle = toggle_item_sp(
+      lambda: tr("Draw Radar Tracks"),
+      lambda: tr("Show radar tracks on the driving screen. Disabling this does not disable radar processing."),
+      self._params.get_bool("DrawRadarTracks"),
+      callback=lambda state: self._params.put_bool("DrawRadarTracks", state, block=True),
+    )
+
+    return [
+      SectionHeader(lambda: tr("Steering")),
+      SectionHint(lambda: tr("Turn on Enforce Torque Lateral Control and Self-Tune in Steering to use these settings."),
+                  visible=lambda: not self._torque_learner_available()),
+      self._speed_dep_toggle,
+      self._moment_learner_toggle,
+      self._friction_reduction,
+      SectionHeader(lambda: tr("Radar")),
+      self._radar_tracks_setting,
+      self._draw_radar_tracks_toggle,
+    ]
+
+  def _torque_learner_available(self) -> bool:
+    # These settings were reachable only through Steering -> Customize Torque Params (Enforce Torque Lateral Control)
+    # and shown only while Self-Tune is on: the same gates that ui_state uses to clear them. Without them the
+    # settings are shown greyed out.
+    return ui_state.params.get_bool("EnforceTorqueControl") and ui_state.params.get_bool("LiveTorqueParamsToggle")
+
+  def _update_state(self):
+    super()._update_state()
+    learner_available = self._torque_learner_available()
+    speed_dep_on = self._params.get_bool("SpeedDependentTorqueToggle")
+    # displayed state follows the params (ui_state clears them when a prerequisite turns off)
+    self._speed_dep_toggle.action_item.set_state(speed_dep_on)
+    self._moment_learner_toggle.action_item.set_state(self._params.get_bool("SpeedDependentTorqueMomentToggle"))
+    friction = int(self._params.get("FrictionReduction", return_default=True))
+    if self._friction_reduction.action_item.current_value != friction:
+      self._friction_reduction.action_item.current_value = friction
+    self._speed_dep_toggle.action_item.set_enabled(learner_available and ui_state.is_offroad())
+    self._moment_learner_toggle.action_item.set_enabled(learner_available and speed_dep_on and ui_state.is_offroad())
+    # Friction Reduction stays enabled onroad by design: it is meant to be felt out while driving
+    self._friction_reduction.action_item.set_enabled(learner_available and speed_dep_on)
+
+  def _set_radar_tracks(self, button_index: int):
+    self._params.put("RadarTracks", button_index, block=True)
+
+  def _render(self, rect):
+    self._scroller.render(rect)
+
+  def show_event(self):
+    super().show_event()
+    self._scroller.show_event()
+    # mirror changes made elsewhere (sunnylink, ui_state clearing a parent setting)
+    self._speed_dep_toggle.action_item.set_state(self._params.get_bool("SpeedDependentTorqueToggle"))
+    self._moment_learner_toggle.action_item.set_state(self._params.get_bool("SpeedDependentTorqueMomentToggle"))
+    self._draw_radar_tracks_toggle.action_item.set_state(self._params.get_bool("DrawRadarTracks"))
+    self._radar_tracks_setting.action_item.set_selected_button(self._params.get("RadarTracks", return_default=True))

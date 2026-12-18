@@ -12,7 +12,6 @@ import raylib_nb as rl
 
 from openpilot.common.basedir import BASEDIR
 from openpilot.selfdrive.ui.ui_state import ui_state
-from openpilot.sunnypilot.selfdrive.controls.lib.speed_dep_helpers import FRICTION_REDUCTION_MAX_STEPS, friction_reduction_amount
 from openpilot.system.ui.lib.application import gui_app, FontWeight
 from openpilot.system.ui.lib.multilang import tr
 from openpilot.system.ui.sunnypilot.lib.utils import NoElideButtonAction
@@ -66,30 +65,6 @@ class TorqueSettingsLayout(Widget):
       description=lambda: tr("Less strict settings when using Self-Tune. This allows torqued to be more " +
                              "forgiving when learning values."),
     )
-    self._speed_dep_toggle = toggle_item_sp(
-      param="SpeedDependentTorqueToggle",
-      title=lambda: tr("Speed-Dependent Self-Tune (Beta)"),
-      description=lambda: tr("Learns separate torque parameters at different speeds. " +
-                             "Improves steering at both low and high speeds for supported cars."),
-    )
-    self._moment_learner_toggle = toggle_item_sp(
-      param="SpeedDependentTorqueMomentToggle",
-      title=lambda: tr("Moment-Matrix Learner (Experimental)"),
-      description=lambda: tr("Replaces the speed-dependent learner's stored sample buckets with a running " +
-                             "moment matrix. Learns each speed range faster, and lets the highest speed " +
-                             "range be informed by neighbouring speeds instead of waiting to fill on its own."),
-    )
-    self._friction_reduction = option_item_sp(
-      title=lambda: tr("Friction Reduction"),
-      param="FrictionReduction",
-      description=lambda: tr("Reduces the learned friction used by the controller, which can make steering feel " +
-                             "smoother. Each step subtracts 0.005 from the speed-dependent learned friction, " +
-                             "never going below zero. Adjustable while driving; takes effect within a few seconds."),
-      min_value=0,
-      max_value=FRICTION_REDUCTION_MAX_STEPS,
-      value_change_step=1,
-      label_callback=(lambda x: tr("Off") if x == 0 else f"-{friction_reduction_amount(x):.3f}"),
-    )
     self._custom_tune_toggle = toggle_item_sp(
       param="CustomTorqueParams",
       title=lambda: tr("Enable Custom Tuning"),
@@ -131,9 +106,6 @@ class TorqueSettingsLayout(Widget):
       self._torque_control_versions,
       self._self_tune_toggle,
       self._relaxed_tune_toggle,
-      self._speed_dep_toggle,
-      self._moment_learner_toggle,
-      self._friction_reduction,
       self._custom_tune_toggle,
       self._torque_prams_override_toggle,
       self._torque_lat_accel_factor,
@@ -150,14 +122,6 @@ class TorqueSettingsLayout(Widget):
       self._relaxed_tune_toggle.action_item.set_state(False)
     self._self_tune_toggle.action_item.set_enabled(ui_state.is_offroad())
     self._relaxed_tune_toggle.action_item.set_enabled(ui_state.is_offroad() and self._self_tune_toggle.action_item.get_state())
-    self._speed_dep_toggle.set_visible(self._self_tune_toggle.action_item.get_state())
-    self._speed_dep_toggle.action_item.set_enabled(ui_state.is_offroad())
-    self._moment_learner_toggle.set_visible(self._self_tune_toggle.action_item.get_state() and
-                                            self._speed_dep_toggle.action_item.get_state())
-    self._moment_learner_toggle.action_item.set_enabled(ui_state.is_offroad())
-    # Friction Reduction stays enabled onroad by design: it is meant to be felt out while driving
-    self._friction_reduction.set_visible(self._self_tune_toggle.action_item.get_state() and
-                                         self._speed_dep_toggle.action_item.get_state())
     self._custom_tune_toggle.action_item.set_enabled(ui_state.is_offroad())
     custom_tune_enabled = self._custom_tune_toggle.action_item.get_state()
     self._torque_prams_override_toggle.set_visible(custom_tune_enabled)
