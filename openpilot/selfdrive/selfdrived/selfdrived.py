@@ -696,7 +696,9 @@ class SelfdriveD:
 
 
 def main():
-  config_realtime_process(4, Priority.CTRL_HIGH)
+  # fork (pal23sp): core 6, not upstream's core 4. On the Palisade (CAN + CAN-FD blended, full radar tracks) card alone
+  # takes 43 % of core 4 and card + controlsd + selfdrived filled it to 90 % (drives of 2026-12-17); core 6 was 23 % busy.
+  config_realtime_process(6, Priority.CTRL_HIGH)
   s = SelfdriveD()
   s.run()
 
