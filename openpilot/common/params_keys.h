@@ -242,8 +242,6 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     // sunnypilot car specific params
     {"HyundaiLongitudinalTuning", {PERSISTENT | BACKUP, INT, "0"}},
     {"HyundaiStockLikeAcc", {PERSISTENT | BACKUP, BOOL, "0"}},
-    {"EnableAttentionVisual", {PERSISTENT | BOOL}},
-    {"EnableAttentionAlert", {PERSISTENT | BOOL}},
     {"SubaruStopAndGo", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"SubaruStopAndGoManualParkingBrake", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"TeslaCoopSteering", {PERSISTENT | BACKUP, BOOL, "0"}},

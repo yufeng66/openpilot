@@ -838,32 +838,6 @@ EVENTS: dict[int, dict[str, Alert | AlertCallbackType]] = {
     ET.PERMANENT: NormalPermanentAlert("Bookmark Saved", duration=1.5),
   },
 
-  EventName.dawLevel2: {
-    ET.WARNING: Alert(
-      "Driver Attention Level 2",
-      "",
-      AlertStatus.normal,
-      AlertSize.small,
-      Priority.MID,
-      VisualAlert.none,
-      AudibleAlert.none,
-      2.0,
-    ),
-  },
-
-  EventName.dawLevel1: {
-    ET.WARNING: Alert(
-      "Driver Attention Level 1",
-      "Attention Level Critical",
-      AlertStatus.critical,
-      AlertSize.mid,
-      Priority.HIGH,
-      VisualAlert.none,
-      AudibleAlert.warningImmediateUser,
-      3.0,
-    ),
-  },
-
   EventName.userBookmarkNotPaired: {
     ET.PERMANENT: NormalPermanentAlert("Bookmark Saved", "pair to connect\nto view", duration=1.5),
   },

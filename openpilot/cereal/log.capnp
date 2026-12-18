@@ -132,11 +132,12 @@ struct OnroadEvent @0xc4fa6047f024e718 {
     bigModelLoading @100;
     bigModelFailed @102;
 
-    # sunnypilot fork (pal23sp-hda2): driver attention warning relayed from the car
+    # sunnypilot fork (pal23sp-hda2): driver attention warning relayed from the car, removed (the alert is gone);
+    # the ordinals stay so old logs still read, the DEPRECATED suffix keeps test_events_defined happy
     # dawLevel2 was @105 until upstream took @105 for startupCruiseCanceled (2026-12 sync)
     # dawLevel1 was @106 until upstream took @106 for sleepWarning (2026-12-16 sync)
-    dawLevel2 @107;
-    dawLevel1 @108;
+    dawLevel2DEPRECATED @107;
+    dawLevel1DEPRECATED @108;
 
     lowBatteryDEPRECATED @40;
     soundsUnavailableDEPRECATED @47;
