@@ -616,8 +616,6 @@ class SelfdriveD:
     ss.alertSound = self.AM.current_alert.audible_alert
     ss.alertHudVisual = self.AM.current_alert.visual_alert
 
-    self.pm.send('selfdriveState', ss_msg)
-
     # onroadEvents - logged every second or on change
     if (self.sm.frame % int(1. / DT_CTRL) == 0) or (self.events.names != self.events_prev):
       ce_send = messaging.new_message('onroadEvents', len(self.events))
@@ -652,6 +650,11 @@ class SelfdriveD:
       ce_send_sp.onroadEventsSP.events = self.events_sp.to_msg()
       self.pm.send('onroadEventsSP', ce_send_sp)
     self.events_sp_prev = self.events_sp.names.copy()
+
+    # fork (pal23sp): selfdriveState goes out last. controlsd wakes on it and then reads onroadEvents and selfdriveStateSP
+    # without waiting; with selfdrived on its own core (see main) it could otherwise pair this step's selfdriveState with
+    # the previous step's events and MADS state.
+    self.pm.send('selfdriveState', ss_msg)
 
   def step(self):
     CS = self.data_sample()
