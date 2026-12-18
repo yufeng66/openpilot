@@ -7,6 +7,8 @@ from collections.abc import Callable
 
 import raylib_nb as rl
 from openpilot.common.params import Params
+from openpilot.selfdrive.ui.sunnypilot.layouts.settings.vehicle import VehicleLayout
+from openpilot.selfdrive.ui.sunnypilot.layouts.settings.vehicle.brands.hyundai import hyundai_platform_flags
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_dep_helpers import FRICTION_REDUCTION_MAX_STEPS, friction_reduction_amount
 from openpilot.system.ui.lib.application import gui_app, FontWeight
@@ -65,10 +67,18 @@ class ForkFeaturesLayout(Widget):
   def __init__(self):
     super().__init__()
     self._params = Params()
+    self._stock_like_acc_available = False
     items = self._initialize_items()
     self._scroller = Scroller(items, line_separator=True, spacing=0)
 
   def _initialize_items(self):
+    # Cruise: moved from Vehicle (Hyundai)
+    self._stock_like_acc_toggle = toggle_item_sp(
+      lambda: tr("Stock-like Cruise (Test)"),
+      "",
+      param="HyundaiStockLikeAcc",
+    )
+
     # Steering: moved from Steering -> Customize Torque Params
     self._speed_dep_toggle = toggle_item_sp(
       param="SpeedDependentTorqueToggle",
@@ -112,6 +122,8 @@ class ForkFeaturesLayout(Widget):
     )
 
     return [
+      SectionHeader(lambda: tr("Cruise"), visible=lambda: self._stock_like_acc_available),
+      self._stock_like_acc_toggle,
       SectionHeader(lambda: tr("Steering")),
       SectionHint(lambda: tr("Turn on Enforce Torque Lateral Control and Self-Tune in Steering to use these settings."),
                   visible=lambda: not self._torque_learner_available()),
@@ -129,8 +141,35 @@ class ForkFeaturesLayout(Widget):
     # settings are shown greyed out.
     return ui_state.params.get_bool("EnforceTorqueControl") and ui_state.params.get_bool("LiveTorqueParamsToggle")
 
+  def _update_stock_like_acc(self):
+    # shown only on a Hyundai CAN/CAN-FD blended car with alpha longitudinal available (as it was in Vehicle)
+    available = False
+    if VehicleLayout.get_brand() == "hyundai":
+      alpha_long_available, can_canfd_blended = hyundai_platform_flags()
+      available = alpha_long_available and can_canfd_blended
+    self._stock_like_acc_available = available
+
+    stock_like_desc = tr("Test feature. sunnypilot drives the cruise like the car's own adaptive cruise: it uses only the front radar " +
+                         "and the car's camera, not the sunnypilot driving model. It does not brake for standing cars at highway speed. " +
+                         "Needs sunnypilot Longitudinal Control (Alpha) and Radar Tracks set to full radar; without the radar's " +
+                         "track messages the car stays on the normal cruise. Applies at the next drive.")
+    long_enabled = ui_state.has_longitudinal_control
+    full_radar = int(ui_state.params.get("RadarTracks", return_default=True) or 0) == 2
+    disabled = not ui_state.is_offroad() or not long_enabled or not full_radar
+    if not ui_state.is_offroad():
+      stock_like_desc = tr("This feature is unavailable while the car is onroad.")
+    elif not long_enabled:
+      stock_like_desc = tr("This feature is unavailable because sunnypilot Longitudinal Control (Alpha) is not enabled.")
+    elif not full_radar:
+      stock_like_desc = tr("This feature is unavailable because Radar Tracks is not set to full radar.")
+    self._stock_like_acc_toggle.action_item.set_enabled(not disabled)
+    self._stock_like_acc_toggle.set_description(stock_like_desc)
+    self._stock_like_acc_toggle.show_description(True)
+    self._stock_like_acc_toggle.set_visible(available)
+
   def _update_state(self):
     super()._update_state()
+    self._update_stock_like_acc()
     learner_available = self._torque_learner_available()
     speed_dep_on = self._params.get_bool("SpeedDependentTorqueToggle")
     # displayed state follows the params (ui_state clears them when a prerequisite turns off)
@@ -154,6 +193,7 @@ class ForkFeaturesLayout(Widget):
     super().show_event()
     self._scroller.show_event()
     # mirror changes made elsewhere (sunnylink, ui_state clearing a parent setting)
+    self._stock_like_acc_toggle.action_item.set_state(self._params.get_bool("HyundaiStockLikeAcc"))
     self._speed_dep_toggle.action_item.set_state(self._params.get_bool("SpeedDependentTorqueToggle"))
     self._moment_learner_toggle.action_item.set_state(self._params.get_bool("SpeedDependentTorqueMomentToggle"))
     self._draw_radar_tracks_toggle.action_item.set_state(self._params.get_bool("DrawRadarTracks"))
