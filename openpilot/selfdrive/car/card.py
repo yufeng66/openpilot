@@ -307,6 +307,10 @@ class Car:
     if not self.CP.passive and initialized:
       self.controls_update(CS, self.sm['carControl'], self.sm['carControlSP'])
 
+    # fork (pal23sp): the car interface's input work that must not delay carState and sendcan (the Hyundai stock-like cruise's
+    # radar and camera parsers and target selector) runs here, after sendcan, on every step (also when apply did not run).
+    self.CI.update_after_send()
+
     self.initialized_prev = initialized
     self.CS_prev = CS
     self.CS_SP_prev = CS_SP
