@@ -164,10 +164,10 @@ class ForkFeaturesLayout(Widget):
     mode_desc = (tr("openpilot: the normal sunnypilot cruise."),
                  tr("Stock Copy: the cruise is a copy of the car's own adaptive cruise (frozen)."),
                  tr("Tuned: the copy with this fork's tuning (for example the following distances)."),
-                 tr("Tuned+Model: the Tuned cruise, but the car takes the lower of its request and the driving model's own (curves, " +
-                    "stops, red lights, its own choice of speed), so it also speeds up no faster than the model wants."))[mode]
+                 tr("Tuned+Model: the Tuned cruise drives to your set speed. The driving model counts only when it plans to slow down " +
+                    "(stops, red lights, curves, slow traffic ahead); when it merely prefers a lower speed, it is ignored."))[mode]
     stock_like_desc = tr("Test feature. The Stock Copy and Tuned cruise drive like the car's own adaptive cruise: they use only the front " +
-                         "radar and the cameras, not the sunnypilot driving model's choice of speed (Tuned+Model adds it). The Stock " +
+                         "radar and the cameras, not the sunnypilot driving model's choice of speed (Tuned+Model adds its slowdowns). The Stock " +
                          "Copy, like the car's own cruise, does not brake for standing cars at highway speed. Need sunnypilot " +
                          "Longitudinal Control (Alpha) and Radar Tracks set to full radar; without the radar's track messages the car " +
                          "stays on the normal cruise. Applies at the next drive.") + " " + mode_desc

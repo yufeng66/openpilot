@@ -17,6 +17,7 @@ from openpilot.selfdrive.car.cruise import V_CRUISE_MAX, V_CRUISE_UNSET
 from openpilot.common.swaglog import cloudlog
 
 from openpilot.sunnypilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlannerSP
+from openpilot.sunnypilot.selfdrive.controls.lib.stock_acc_model_gate import StockAccModelGate
 from opendbc.sunnypilot.car.hyundai.stock_acc import stock_like_acc_enabled, stock_like_acc_model
 
 J_CRUISE_VALS = [1.6, 1.2, 0.8, 0.6]
@@ -40,9 +41,11 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     # stock-like cruise (Hyundai, fork-only): the car follows the mode in the car controller, not this plan; the plan
     # still runs for the collision warning and the forced deceleration, so its state follows the real car
     self.stock_like_acc = stock_like_acc_enabled(CP, CP_SP)
-    # controller 4 (HyundaiStockLikeAcc = 3): the output is the driving model's own request only (the car controller takes the lower of
-    # that and controller 3's own request); the mpc and the cruise law still run
+    # controller 4 (HyundaiStockLikeAcc = 3): the car controller takes the lower of controller 3's own request and this plan's output.
+    # The output is the cruise law toward the set speed, plus the driving model's own request (no accel boost) only while the model gate
+    # is open, i.e. while the model plans a slowdown (stop, red light, curve, slow traffic). The mpc still runs
     self.stock_like_acc_model = stock_like_acc_model(CP, CP_SP)
+    self.model_gate = StockAccModelGate(dt) if self.stock_like_acc_model else None
     self.mpc = LongitudinalMpc(dt=dt)
     LongitudinalPlannerSP.__init__(self, self.CP, CP_SP, self.mpc)
     self.fcw = False
@@ -85,6 +88,8 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
       self.a_cruise = self.output_a_target
       self.accel_boost.reset()
       self.curve_speed.reset()
+      if self.model_gate is not None:
+        self.model_gate.reset()
 
     # Prevent divergence, smooth in current v_ego
     self.v_desired_filter.x = max(0.0, self.v_desired_filter.update(v_ego))
@@ -127,19 +132,26 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     self.a_cruise = get_cruise_accel(v_cruise, self.v_desired_filter.x, self.a_cruise, prev_output_a_target, self.dt, a_cruise_min)
     cruise_should_stop = should_stop(v_ego, self.a_cruise)
 
-    output_a_target_e2e = self.accel_boost.update(sm, output_a_target_e2e, curve_offset)
+    if self.model_gate is not None:
+      # controller 4: no accel boost on the model's request (the curve offset stays)
+      model_gate_on = not reset_state and self.model_gate.update(v_ego, sm['modelV2'].velocity.x, output_should_stop_e2e, curve_offset)
+    else:
+      output_a_target_e2e = self.accel_boost.update(sm, output_a_target_e2e, curve_offset)
 
     candidate_mpc = (output_a_target_mpc, self.mpc.source, output_should_stop_mpc)
     candidate_cruise = (self.a_cruise, LongitudinalPlanSource.cruise, cruise_should_stop)
     candidate_e2e = (output_a_target_e2e, LongitudinalPlanSource.e2e, output_should_stop_e2e)
     candidates = [candidate_mpc, candidate_cruise, candidate_e2e]
     if self.stock_like_acc_model:
-      # controller 4: the model's candidate alone; under a forced slow-down (driver monitoring) the cruise law (v_cruise is 0 then) joins,
-      # as the car controller bounds its request by this value then
-      candidates = [candidate_cruise, candidate_e2e] if sm['controlsState'].forceDecel else [candidate_e2e]
+      # controller 4: the cruise law toward the set speed (v_cruise is 0 under a forced slow-down, so it brakes then); the model's candidate
+      # joins only while the gate is open. The model's shouldStop counts only then too; the cruise law's own stop only under a forced slow-down
+      candidates = [candidate_cruise, candidate_e2e] if model_gate_on else [candidate_cruise]
+      stop_candidates = [candidate_e2e] if model_gate_on else []
+      if sm['controlsState'].forceDecel:
+        stop_candidates.append(candidate_cruise)
 
     output_a_target, self.mpc.source, _ = min(candidates, key=lambda c: c[0])
-    self.output_should_stop = any(should_stop for _, _, should_stop in candidates)
+    self.output_should_stop = any(should_stop for _, _, should_stop in (stop_candidates if self.stock_like_acc_model else candidates))
     self.output_a_target = np.clip(output_a_target, ACCEL_MIN, ACCEL_MAX)
 
     self.v_desired_filter.x = self.v_desired_filter.x + self.dt * (self.output_a_target + a_prev) / 2.0
