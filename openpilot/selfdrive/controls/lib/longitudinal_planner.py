@@ -17,7 +17,7 @@ from openpilot.selfdrive.car.cruise import V_CRUISE_MAX, V_CRUISE_UNSET
 from openpilot.common.swaglog import cloudlog
 
 from openpilot.sunnypilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlannerSP
-from opendbc.sunnypilot.car.hyundai.stock_acc import stock_like_acc_enabled
+from opendbc.sunnypilot.car.hyundai.stock_acc import stock_like_acc_enabled, stock_like_acc_model
 
 J_CRUISE_VALS = [1.6, 1.2, 0.8, 0.6]
 J_CRUISE_BP = [0., 10.0, 25., 40.]
@@ -40,6 +40,9 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     # stock-like cruise (Hyundai, fork-only): the car follows the mode in the car controller, not this plan; the plan
     # still runs for the collision warning and the forced deceleration, so its state follows the real car
     self.stock_like_acc = stock_like_acc_enabled(CP, CP_SP)
+    # controller 4 (HyundaiStockLikeAcc = 3): the output is the driving model's own request only (the car controller takes the lower of
+    # that and controller 3's own request); the mpc and the cruise law still run
+    self.stock_like_acc_model = stock_like_acc_model(CP, CP_SP)
     self.mpc = LongitudinalMpc(dt=dt)
     LongitudinalPlannerSP.__init__(self, self.CP, CP_SP, self.mpc)
     self.fcw = False
@@ -126,9 +129,14 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
 
     output_a_target_e2e = self.accel_boost.update(sm, output_a_target_e2e, curve_offset)
 
-    candidates = [(output_a_target_mpc, self.mpc.source, output_should_stop_mpc),
-                  (self.a_cruise, LongitudinalPlanSource.cruise, cruise_should_stop),
-                  (output_a_target_e2e, LongitudinalPlanSource.e2e, output_should_stop_e2e)]
+    candidate_mpc = (output_a_target_mpc, self.mpc.source, output_should_stop_mpc)
+    candidate_cruise = (self.a_cruise, LongitudinalPlanSource.cruise, cruise_should_stop)
+    candidate_e2e = (output_a_target_e2e, LongitudinalPlanSource.e2e, output_should_stop_e2e)
+    candidates = [candidate_mpc, candidate_cruise, candidate_e2e]
+    if self.stock_like_acc_model:
+      # controller 4: the model's candidate alone; under a forced slow-down (driver monitoring) the cruise law (v_cruise is 0 then) joins,
+      # as the car controller bounds its request by this value then
+      candidates = [candidate_cruise, candidate_e2e] if sm['controlsState'].forceDecel else [candidate_e2e]
 
     output_a_target, self.mpc.source, _ = min(candidates, key=lambda c: c[0])
     self.output_should_stop = any(should_stop for _, _, should_stop in candidates)

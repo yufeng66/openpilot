@@ -72,12 +72,12 @@ class ForkFeaturesLayout(Widget):
     self._scroller = Scroller(items, line_separator=True, spacing=0)
 
   def _initialize_items(self):
-    # Cruise: moved from Vehicle (Hyundai). HyundaiStockLikeAcc: 0 openpilot, 1 stock copy, 2 tuned (a stored bool "1" is the copy)
+    # Cruise: moved from Vehicle (Hyundai). HyundaiStockLikeAcc: 0 openpilot, 1 stock copy, 2 tuned, 3 tuned + model (a stored bool "1" is the copy)
     self._stock_like_acc_setting = multiple_button_item_sp(
       lambda: tr("Cruise Controller (Test)"),
       "",
-      buttons=[lambda: tr("openpilot"), lambda: tr("Stock Copy"), lambda: tr("Tuned")],
-      button_width=280,
+      buttons=[lambda: tr("openpilot"), lambda: tr("Stock Copy"), lambda: tr("Tuned"), lambda: tr("Tuned+Model")],
+      button_width=320,
       callback=self._set_stock_like_acc,
       selected_index=self._stock_like_acc_mode(),
     )
@@ -145,9 +145,9 @@ class ForkFeaturesLayout(Widget):
     return ui_state.params.get_bool("EnforceTorqueControl") and ui_state.params.get_bool("LiveTorqueParamsToggle")
 
   def _stock_like_acc_mode(self) -> int:
-    # the same reading as the car: 1 and 2 are modes, anything else is openpilot's own cruise
+    # the same reading as the car: 1, 2 and 3 are modes, anything else is openpilot's own cruise
     mode = int(self._params.get("HyundaiStockLikeAcc", return_default=True) or 0)
-    return mode if mode in (1, 2) else 0
+    return mode if mode in (1, 2, 3) else 0
 
   def _set_stock_like_acc(self, button_index: int):
     self._params.put("HyundaiStockLikeAcc", button_index, block=True)
@@ -163,9 +163,11 @@ class ForkFeaturesLayout(Widget):
     mode = self._stock_like_acc_mode()
     mode_desc = (tr("openpilot: the normal sunnypilot cruise."),
                  tr("Stock Copy: the cruise is a copy of the car's own adaptive cruise (frozen)."),
-                 tr("Tuned: the copy with this fork's tuning (for example the following distances)."))[mode]
+                 tr("Tuned: the copy with this fork's tuning (for example the following distances)."),
+                 tr("Tuned+Model: the Tuned cruise, and the car also takes the driving model's own braking (curves, stops, " +
+                    "red lights, its own choice of speed) when that is stronger."))[mode]
     stock_like_desc = tr("Test feature. The Stock Copy and Tuned cruise drive like the car's own adaptive cruise: they use only the front " +
-                         "radar and the car's camera, not the sunnypilot driving model. They do not brake for standing cars at highway " +
+                         "radar and the car's camera, not the sunnypilot driving model (Tuned+Model adds it). They do not brake for standing cars at highway " +
                          "speed. Need sunnypilot Longitudinal Control (Alpha) and Radar Tracks set to full radar; without the radar's " +
                          "track messages the car stays on the normal cruise. Applies at the next drive.") + " " + mode_desc
     long_enabled = ui_state.has_longitudinal_control
