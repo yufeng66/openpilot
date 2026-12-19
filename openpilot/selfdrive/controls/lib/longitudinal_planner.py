@@ -134,7 +134,11 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
 
     if self.model_gate is not None:
       # controller 4: no accel boost on the model's request (the curve offset stays)
-      model_gate_on = not reset_state and self.model_gate.update(v_ego, sm['modelV2'].velocity.x, output_should_stop_e2e, curve_offset)
+      model_gate_on = not reset_state and self.model_gate.update(v_ego, sm['modelV2'].velocity.x, output_should_stop_e2e, curve_offset,
+                                                                  output_a_target_e2e)
+      # gentle onset: when the gate opens the model's request starts at this planner's own request and falls to the model's at a limited
+      # rate (not when it asks for hard braking). The cruise law's output is the planner's request while the gate is closed
+      output_a_target_e2e = self.model_gate.onset(output_a_target_e2e, self.a_cruise)
     else:
       output_a_target_e2e = self.accel_boost.update(sm, output_a_target_e2e, curve_offset)
 

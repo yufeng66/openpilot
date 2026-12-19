@@ -77,10 +77,10 @@ class SM(dict):
     return True
 
 
-def make_sm(v_ego=20.0, a_e2e=0.3, should_stop_e2e=False, force_decel=False, v_cruise_kph=100.0, plan_v=None, personality=None):
+def make_sm(v_ego=20.0, a_e2e=0.3, should_stop_e2e=False, force_decel=False, v_cruise_kph=100.0, plan_v=None, personality=None, a_ego=0.0):
   sm = SM()
   cs = messaging.new_message('carState').carState
-  cs.vEgo, cs.aEgo, cs.vCruise, cs.vCruiseCluster = v_ego, 0.0, v_cruise_kph, v_cruise_kph
+  cs.vEgo, cs.aEgo, cs.vCruise, cs.vCruiseCluster = v_ego, a_ego, v_cruise_kph, v_cruise_kph
   sm['carState'] = cs
   ctl = messaging.new_message('controlsState').controlsState
   ctl.longControlState = 'pid'
@@ -238,7 +238,7 @@ class TestPlannerModes(unittest.TestCase):
     FakeMpc.a_mpc = -2.0
     p = planner(3)
     with mock.patch.object(p.curve_speed, 'update', return_value=-0.35):
-      for _ in range(10):
+      for _ in range(30):  # (the onset ramp takes a few frames)
         p.update(make_sm(a_e2e=0.3, v_cruise_kph=72.0))
     self.assertTrue(p.model_gate.on)
     self.assertEqual(p.model_gate.trigger, 'curve')
@@ -246,9 +246,50 @@ class TestPlannerModes(unittest.TestCase):
     # the model's own request below the cruise law, plus the offset
     p = planner(3)
     with mock.patch.object(p.curve_speed, 'update', return_value=-0.5):
-      for _ in range(10):
+      for _ in range(40):  # (the onset ramp takes a few frames)
         p.update(make_sm(a_e2e=-0.2, v_cruise_kph=72.0))
     self.assertAlmostEqual(p.output_a_target, -0.7, places=6)
+
+  def test_mode_3_model_request_starts_gently_when_the_gate_opens(self):
+    # the car accelerates at +0.6 and the model plans a slowdown (a_e2e -0.4): the output falls from the car's acceleration to the model's
+    # request at the onset jerk, and the sent request does not jump to the model's at the first open frame
+    FakeMpc.a_mpc = -2.0
+    p = planner(3)
+    for _ in range(60):  # cruising: the gate is closed
+      p.update(make_sm(a_e2e=-0.4, a_ego=0.6, v_cruise_kph=100.0, plan_v=flat_plan(20.0)))
+    self.assertFalse(p.model_gate.on)
+    out = []
+    for _ in range(40):
+      p.update(make_sm(a_e2e=-0.4, a_ego=0.6, v_cruise_kph=100.0, plan_v=stop_plan(20.0)))
+      out.append(float(p.output_a_target))
+    k = p.model_gate.open_n  # the gate opens after OPEN_S
+    self.assertTrue(p.model_gate.on)
+    self.assertGreater(out[k], 0.3)  # first open frame: not at the model's -0.4
+    self.assertAlmostEqual(out[-1], -0.4, places=6)
+    self.assertLessEqual(max(-np.diff(out[k:])), p.model_gate.dt * 1.5 + 1e-6)
+    # hard braking asked: at once
+    p = planner(3)
+    for _ in range(60):
+      p.update(make_sm(a_e2e=-1.6, a_ego=0.6, v_cruise_kph=100.0, plan_v=flat_plan(20.0)))
+    for _ in range(p.model_gate.open_n):
+      p.update(make_sm(a_e2e=-1.6, a_ego=0.6, v_cruise_kph=100.0, plan_v=stop_plan(20.0)))
+    self.assertTrue(p.model_gate.on)
+    self.assertAlmostEqual(p.output_a_target, -1.6, places=6)
+
+  def test_mode_3_stop_plan_keeps_the_gate_open_until_the_model_asks_to_go(self):
+    # the model's shouldStop is gone (a dropout, or the car creeps at 0.4 m/s before it comes) but the plan still ends at a stop: the gate holds
+    # while the model's request is not a go; once the request is a go (the planner hands it to the gate) the gate lets go after the hold
+    FakeMpc.a_mpc = -2.0
+    p = planner(3)
+    for _ in range(40):
+      p.update(make_sm(a_e2e=-0.4, v_ego=0.2, should_stop_e2e=True, plan_v=flat_plan(0.0)))
+    self.assertTrue(p.model_gate.on)
+    for _ in range(100):
+      p.update(make_sm(a_e2e=-0.3, v_ego=0.4, should_stop_e2e=False, plan_v=flat_plan(0.0)))
+    self.assertTrue(p.model_gate.on)
+    for _ in range(p.model_gate.stop_hold_n + p.model_gate.hold_n + 3):
+      p.update(make_sm(a_e2e=0.3, v_ego=0.4, should_stop_e2e=False, plan_v=flat_plan(0.0)))
+    self.assertFalse(p.model_gate.on)
 
   def test_mode_3_should_stop_only_while_the_gate_is_open(self):
     FakeMpc.a_mpc = -2.0  # the optimizer and the cruise law (a_cruise about 0 at the set speed) would stop the car at 0.1 m/s
@@ -262,7 +303,7 @@ class TestPlannerModes(unittest.TestCase):
     p = run(3, n=60, a_e2e=-0.5, v_ego=0.1, should_stop_e2e=True)
     p.update(make_sm(a_e2e=0.3, v_ego=0.1, should_stop_e2e=False))  # the model lets go: the gate holds for its hold time, then it is off
     for _ in range(p.model_gate.hold_n + 5):
-      p.update(make_sm(a_e2e=0.3, v_ego=0.1, should_stop_e2e=False))
+      p.update(make_sm(a_e2e=0.3, v_ego=0.1, should_stop_e2e=False, plan_v=flat_plan(3.0)))  # the plan shows a go
     self.assertFalse(p.model_gate.on)
     self.assertFalse(p.output_should_stop)  # (after the planner's own two-frame release debounce)
     FakeMpc.a_mpc = -2.0

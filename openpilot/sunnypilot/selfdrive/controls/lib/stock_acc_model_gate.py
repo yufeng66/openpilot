@@ -10,9 +10,17 @@ drops modestly below the speed of the car. A stop, queue or slow-traffic plan dr
   stop   the model's own action.shouldStop (it is raised only when the car is nearly stopped: it holds the stop, it does not give lead time)
   deep   the lowest planned speed from ~1 s to 10 s is below the car's speed by more than max(OPEN_ABS, OPEN_FRAC * v), held for OPEN_S
   curve  the curve offset (CurveSpeed) is below CURVE_ON, held for OPEN_S
-The gate opens on a trigger and closes after the plan has been inside the smaller release margins for HOLD_S (hysteresis plus hold). When
-only the model's shouldStop keeps it open (the car stands), it closes STOP_HOLD_S after the model lets go: the car must not wait for the
-model's slow restart when the Tuned cruise wants to go (a lead drives off).
+The gate opens on a trigger and closes after the plan has been inside the smaller release margins for HOLD_S (hysteresis plus hold).
+A plan that comes to a near stop (lowest speed below STOP_KEEP_V) also keeps the gate open, unless the model's own request asks to go (above
+GO_A). The drop below the car's speed can never exceed the car's own speed, so at low speed the margins above cannot hold the gate until the
+model's shouldStop (v < 0.3) arrives. When only a stop keeps it open (the plan or shouldStop, no deep drop and no curve), the gate closes
+STOP_HOLD_S after the model lets go of the stop: the car must not wait for the model's slow restart when the Tuned cruise wants to go (a lead
+drives off). A short dropout of shouldStop while the plan still shows the stop does not close the gate.
+
+When the gate opens, the model's request does not cut an ongoing acceleration at once: onset() starts it at the planner's own request (the cruise
+law's, at most ONSET_START_MAX) and lets it fall to the model's request at ONSET_JERK (not when the model asks for more than ONSET_URGENT_A of
+braking). The planner cannot see the request that controller 3 sends (it differs from the car's own acceleration by up to 1 m/s^2), so the
+ramp starts high and the car controller's lower-of-two rule hides it until it falls below controller 3's own request. Closing is unchanged.
 
 Constants were chosen on 12-18/12-19 drives (study of 2026-12-19, see the commit message): no live tune, no capnp field.
 Pure Python, no openpilot imports but the logger, so the tests and the replay scripts can use it alone.
@@ -29,7 +37,12 @@ KEEP_ABS = 1.5             # m/s, the smaller margins that keep the gate open (r
 KEEP_FRAC = 0.20
 OPEN_S = 0.25              # a trigger must hold this long to open the gate (a single glitchy model frame must not open it); stop is at once
 HOLD_S = 1.5               # the gate closes this long after the last frame that met a keep condition
-STOP_HOLD_S = 0.3          # ... when that frame was kept by the model's shouldStop alone
+STOP_HOLD_S = 0.3          # ... when that frame was kept by the model's shouldStop or a stop plan alone (at v < STOP_KEEP_V)
+GO_A = 0.1                 # m/s^2, the model's own request above this shows a go: a stop plan does not keep the gate open then
+STOP_KEEP_V = 0.5          # m/s, the gate stays open while the plan's lowest speed is below this (the plan is a stop; shouldStop comes later)
+ONSET_JERK = 1.5           # m/s^3, when the gate opens the model's request falls from its starting level to the model's own request at this rate
+ONSET_START_MAX = 1.5      # m/s^2, the starting level is the planner's own request (the cruise law's), at most this
+ONSET_URGENT_A = -1.0      # m/s^2, no ramp when the model asks to brake harder than this
 CURVE_ON = -0.05           # m/s^2 of curve offset that opens the gate
 CURVE_KEEP = -0.02
 
@@ -37,17 +50,22 @@ CURVE_KEEP = -0.02
 class StockAccModelGate:
   def __init__(self, dt: float = DT):
     self.open_n = max(1, round(OPEN_S / dt))
+    self.dt = dt
     self.hold_n = round(HOLD_S / dt)
     self.stop_hold_n = round(STOP_HOLD_S / dt)
     self.reset()
 
   def reset(self) -> None:
+    if getattr(self, 'on', False):
+      self.on = False
+      self._edge(math.nan, math.nan, math.nan)
     self.on = False
     self.trigger = ''
     self._count = 0
     self._since_keep = 0
     self._hold_now = 0
     self._on_frames = 0
+    self._onset = None
 
   @staticmethod
   def plan_min(plan_v) -> float:
@@ -58,7 +76,7 @@ class StockAccModelGate:
     low = min(plan[PLAN_FROM_IDX:])
     return float(low) if math.isfinite(low) else math.nan
 
-  def update(self, v_ego: float, plan_v, should_stop: bool, curve_offset: float) -> bool:
+  def update(self, v_ego: float, plan_v, should_stop: bool, curve_offset: float, a_model: float = -math.inf) -> bool:
     v = max(float(v_ego), 0.0)
     low = self.plan_min(plan_v)
     drop = v - low if math.isfinite(low) else 0.0  # no plan: no deep trigger
@@ -67,6 +85,9 @@ class StockAccModelGate:
     curve_open = curve_offset < CURVE_ON
     curve_keep = curve_offset < CURVE_KEEP
     stop = bool(should_stop)
+    # the plan comes to a near stop and the model does not ask to go: the stop is not over (the model's restart plan stays low for seconds,
+    # its request is the first sign of the go)
+    plan_stop = math.isfinite(low) and low < STOP_KEEP_V and not a_model > GO_A
 
     if not self.on:
       self._count = self._count + 1 if (deep_open or curve_open) else 0
@@ -76,24 +97,42 @@ class StockAccModelGate:
         self._since_keep = 0
         self._hold_now = self.hold_n if (deep_open or curve_open) else self.stop_hold_n
         self._on_frames = 0
+        self._onset = None
         self._edge(v, low, curve_offset)
     else:
       self._on_frames += 1
       if deep_keep or curve_keep:
         self._since_keep = 0
         self._hold_now = self.hold_n
-      elif stop:
+      elif stop or plan_stop:
         self._since_keep = 0
-        self._hold_now = self.stop_hold_n
+        # a stop plan while the car still rolls (v >= STOP_KEEP_V) keeps the long hold: the plan's lowest speed wobbles around the margin
+        self._hold_now = self.hold_n if (plan_stop and v >= STOP_KEEP_V) else self.stop_hold_n
       else:
         self._since_keep += 1
         if self._since_keep > self._hold_now:
           self.on = False
           self._count = 0
+          self._onset = None
           self._edge(v, low, curve_offset)
     return self.on
 
+  def onset(self, a_model: float, a_start: float) -> float:
+    """the model's request with a gentle onset: call every frame after update(); equal to a_model while the gate is closed"""
+    if not self.on:
+      return a_model
+    if a_model < ONSET_URGENT_A:
+      self._onset = a_model
+    elif self._onset is None:
+      self._onset = max(a_model, min(a_start, ONSET_START_MAX))
+    else:
+      self._onset = max(a_model, self._onset - ONSET_JERK * self.dt)
+    return self._onset
+
   def _edge(self, v: float, low: float, curve_offset: float) -> None:
+    # nan (a reset closed the gate: the planner left the engaged state) is logged as None
+    def num(x, n):
+      return round(float(x), n) if math.isfinite(x) else None
     cloudlog.info({"event": "stock-like cruise model gate", "on": self.on, "trigger": self.trigger if self.on else "",
-                   "v_ego": round(v, 2), "plan_min": round(low, 2) if math.isfinite(low) else None,
-                   "curve_offset": round(float(curve_offset), 3), "seconds_on": round(self._on_frames * DT, 1) if not self.on else 0.0})
+                   "v_ego": num(v, 2), "plan_min": num(low, 2), "curve_offset": num(curve_offset, 3),
+                   "seconds_on": round(self._on_frames * DT, 1) if not self.on else 0.0})

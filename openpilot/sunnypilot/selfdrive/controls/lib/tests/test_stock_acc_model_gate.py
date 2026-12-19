@@ -3,7 +3,9 @@ The gate of controller 4 (stock_acc_model_gate.py): when the driving model's req
 A "preference" plan (the model would cruise slower than the car drives: the plan settles on a plateau a modest step below the car's
 speed) must never open it; a stop, queue or slow-traffic plan (deep drop toward zero) must.
 """
+import json
 import math
+import os
 import unittest
 from unittest import mock
 
@@ -85,7 +87,7 @@ class TestModelGate(unittest.TestCase):
     self.assertTrue(gate.update(0.0, flat_plan(0.0), True, 0.0))
     self.assertEqual(gate.trigger, 'stop')
     self.assertTrue(all(run(gate, 200, 0.0, flat_plan(0.0), stop=True)))  # holds while the model says stop (a long red light)
-    out = run(gate, gate.stop_hold_n + 5, 0.0, flat_plan(0.0), stop=False)
+    out = run(gate, gate.stop_hold_n + 5, 0.0, flat_plan(3.0), stop=False)  # the plan shows a go: the model lets the stop go
     self.assertTrue(all(out[:gate.stop_hold_n]))  # then a short hold (a lead that drives off must not wait for the model's slow restart)
     self.assertFalse(out[-1])
     self.assertLess(gate.stop_hold_n, gate.hold_n)
@@ -181,6 +183,112 @@ class TestModelGate(unittest.TestCase):
       self.assertFalse(info.call_args[0][0]['on'])
       run(gate, 100, 20.0, flat_plan(20.0))
       self.assertEqual(info.call_count, 2)
+
+  def test_slow_approach_to_a_stop_keeps_it_open_until_the_model_stops(self):
+    # a final deceleration of 0.3 to 1.2 m/s^2: the drop below the car's speed can never exceed the car's own speed, so below ~1.5 m/s
+    # the margins alone would let go; the model's shouldStop comes only at v < 0.3. The plan that ends at zero keeps the gate open.
+    for v0 in (4.0, 6.0, 10.0):
+      for decel in (0.3, 0.4, 0.5, 0.6, 0.8, 1.0, 1.2):
+        with self.subTest(v0=v0, decel=decel):
+          gate = StockAccModelGate()
+          v, opened, n = v0, False, 0
+          while v >= 0.3:
+            plan = np.maximum(0.0, v - decel * T).tolist()
+            on = gate.update(v, plan, False, 0.0)
+            opened = opened or on
+            self.assertTrue(on or not opened, f'closed at v={v:.2f} before shouldStop')
+            v -= decel * G.DT
+            n += 1
+            self.assertLess(n, 2000)
+          self.assertTrue(opened)
+          self.assertTrue(gate.update(v, np.zeros(len(T)).tolist(), True, 0.0))
+
+  def test_recorded_stop_without_a_lead_keeps_it_open(self):
+    # route 000001e8 (12-17): the car crawled at 0.35-0.4 m/s with the model's plan at 0 and its request still -0.36; the first version of the
+    # gate closed at 0.38 m/s (the 1.5 s hold ran out before shouldStop could come) and the cruise law accelerated the car
+    with open(os.path.join(os.path.dirname(__file__), 'stock_acc_gate_stop_000001e8.json')) as f:
+      rows = json.load(f)['rows']
+    gate = StockAccModelGate()
+    on = [gate.update(v, [v] * 10 + [low] * 23, bool(ss), cur, a) for v, low, a, ss, cur in rows]
+    first = next(k for k, row in enumerate(rows) if on[k] and row[0] < 1.0)
+    crawl = [k for k in range(first, len(rows)) if rows[k][1] < G.STOP_KEEP_V and rows[k][2] <= G.GO_A]
+    self.assertGreater(len(crawl), 40)  # the crawl is in the data (plan at 0, the model's request still negative)
+    self.assertTrue(all(on[k] for k in crawl))
+    self.assertFalse(on[-1])  # at the end the plan shows a go (v 0.7 m/s, plan 2 m/s): the gate lets go again
+
+  def test_a_stop_plan_wobbling_around_the_margin_while_the_car_rolls_keeps_the_long_hold(self):
+    gate = StockAccModelGate()
+    run(gate, 10, 8.0, stop_plan(8.0))
+    run(gate, 5, 0.8, flat_plan(0.3))  # rolling at 0.8 m/s, the plan ends at a stop: kept by the stop plan
+    out = run(gate, gate.hold_n + 5, 0.8, flat_plan(0.6))  # the plan's lowest speed wobbles just above STOP_KEEP_V
+    self.assertTrue(all(out[:gate.hold_n]))
+    self.assertFalse(out[-1])
+
+  def test_a_short_dropout_of_should_stop_at_standstill_keeps_it_open(self):
+    # the model's shouldStop flickers while the car stands and the plan is still a stop (9 dropouts of 0.35-1.35 s in 67 min of standing)
+    for drop_s in (0.4, 0.7, 1.0, 1.4):
+      with self.subTest(drop_s=drop_s):
+        gate = StockAccModelGate()
+        self.assertTrue(gate.update(0.0, flat_plan(0.0), True, 0.0))
+        self.assertTrue(all(run(gate, 100, 0.0, flat_plan(0.0), stop=True)))
+        self.assertTrue(all(run(gate, round(drop_s / G.DT), 0.0, flat_plan(0.0), stop=False)))
+        self.assertTrue(all(run(gate, 100, 0.0, flat_plan(0.0), stop=True)))
+    # the model that asks to go (its request above GO_A), or a plan that shows a go, is not a dropout: the gate lets go after the short stop hold
+    for plan, a_model in ((flat_plan(0.0), 0.2), (flat_plan(2.0), 0.0), (flat_plan(2.0), 0.2)):
+      gate = StockAccModelGate()
+      run(gate, 100, 0.0, flat_plan(0.0), stop=True)
+      out = [gate.update(0.0, plan, False, 0.0, a_model) for _ in range(gate.stop_hold_n + 3)]
+      self.assertTrue(all(out[:gate.stop_hold_n]))
+      self.assertFalse(out[-1])
+    # a request that only wobbles around zero (inside GO_A) does not let go
+    gate = StockAccModelGate()
+    run(gate, 100, 0.0, flat_plan(0.0), stop=True)
+    self.assertTrue(all(gate.update(0.0, flat_plan(0.0), False, 0.0, G.GO_A * 0.9) for _ in range(100)))
+
+  def test_onset_starts_at_the_planners_request_and_falls_at_the_onset_jerk(self):
+    gate = StockAccModelGate()
+    self.assertEqual(gate.onset(-0.3, 0.8), -0.3)  # closed: the model's request, unchanged
+    run(gate, 10, 20.0, stop_plan(20.0))
+    self.assertTrue(gate.on)
+    out = [gate.onset(-0.3, 0.8) for _ in range(40)]
+    self.assertAlmostEqual(out[0], 0.8)
+    steps = np.diff(out)
+    self.assertTrue(np.all(steps <= 1e-9))
+    self.assertAlmostEqual(float(-steps.min()), G.ONSET_JERK * gate.dt)
+    self.assertAlmostEqual(out[-1], -0.3)  # then it is the model's request
+    # the model's request rising above the ramp takes over at once
+    self.assertAlmostEqual(gate.onset(0.5, 0.8), 0.5)
+    # a planner that brakes already: nothing to ramp
+    gate = StockAccModelGate()
+    run(gate, 10, 20.0, stop_plan(20.0))
+    self.assertAlmostEqual(gate.onset(-0.3, -0.6), -0.3)
+    # the start is capped (the cruise law's +2.0 at low speed would delay the model for a second)
+    gate = StockAccModelGate()
+    run(gate, 10, 20.0, stop_plan(20.0))
+    self.assertAlmostEqual(gate.onset(-0.3, 2.0), G.ONSET_START_MAX)
+
+  def test_onset_is_skipped_for_hard_braking_and_restarts_with_each_opening(self):
+    gate = StockAccModelGate()
+    run(gate, 10, 20.0, stop_plan(20.0))
+    self.assertAlmostEqual(gate.onset(-1.5, 1.0), -1.5)  # urgent: at once
+    self.assertAlmostEqual(gate.onset(-1.1, 1.0), -1.1)
+    run(gate, gate.hold_n + 5, 20.0, flat_plan(20.0))
+    self.assertFalse(gate.on)
+    self.assertEqual(gate.onset(-0.5, 1.0), -0.5)
+    run(gate, 10, 20.0, stop_plan(20.0))
+    self.assertAlmostEqual(gate.onset(-0.5, 1.0), 1.0)  # a new opening starts a new ramp (a_start 1.0)
+
+  def test_a_reset_that_closes_an_open_gate_is_logged(self):
+    gate = StockAccModelGate()
+    run(gate, 10, 20.0, stop_plan(20.0))
+    with mock.patch.object(G.cloudlog, 'info') as info:
+      gate.reset()
+      self.assertEqual(info.call_count, 1)
+      msg = info.call_args[0][0]
+      self.assertFalse(msg['on'])
+      self.assertIsNone(msg['v_ego'])
+      gate.reset()
+      self.assertEqual(info.call_count, 1)  # nothing to close
 
   def test_works_on_a_capnp_list(self):
     # the planner hands over modelV2.velocity.x, a capnp list reader (no slicing)
