@@ -72,11 +72,14 @@ class ForkFeaturesLayout(Widget):
     self._scroller = Scroller(items, line_separator=True, spacing=0)
 
   def _initialize_items(self):
-    # Cruise: moved from Vehicle (Hyundai)
-    self._stock_like_acc_toggle = toggle_item_sp(
-      lambda: tr("Stock-like Cruise (Test)"),
+    # Cruise: moved from Vehicle (Hyundai). HyundaiStockLikeAcc: 0 openpilot, 1 stock copy, 2 tuned (a stored bool "1" is the copy)
+    self._stock_like_acc_setting = multiple_button_item_sp(
+      lambda: tr("Cruise Controller (Test)"),
       "",
-      param="HyundaiStockLikeAcc",
+      buttons=[lambda: tr("openpilot"), lambda: tr("Stock Copy"), lambda: tr("Tuned")],
+      button_width=280,
+      callback=self._set_stock_like_acc,
+      selected_index=self._stock_like_acc_mode(),
     )
 
     # Steering: moved from Steering -> Customize Torque Params
@@ -123,7 +126,7 @@ class ForkFeaturesLayout(Widget):
 
     return [
       SectionHeader(lambda: tr("Cruise"), visible=lambda: self._stock_like_acc_available),
-      self._stock_like_acc_toggle,
+      self._stock_like_acc_setting,
       SectionHeader(lambda: tr("Steering")),
       SectionHint(lambda: tr("Turn on Enforce Torque Lateral Control and Self-Tune in Steering to use these settings."),
                   visible=lambda: not self._torque_learner_available()),
@@ -141,6 +144,14 @@ class ForkFeaturesLayout(Widget):
     # settings are shown greyed out.
     return ui_state.params.get_bool("EnforceTorqueControl") and ui_state.params.get_bool("LiveTorqueParamsToggle")
 
+  def _stock_like_acc_mode(self) -> int:
+    # the same reading as the car: 1 and 2 are modes, anything else is openpilot's own cruise
+    mode = int(self._params.get("HyundaiStockLikeAcc", return_default=True) or 0)
+    return mode if mode in (1, 2) else 0
+
+  def _set_stock_like_acc(self, button_index: int):
+    self._params.put("HyundaiStockLikeAcc", button_index, block=True)
+
   def _update_stock_like_acc(self):
     # shown only on a Hyundai CAN/CAN-FD blended car with alpha longitudinal available (as it was in Vehicle)
     available = False
@@ -149,10 +160,14 @@ class ForkFeaturesLayout(Widget):
       available = alpha_long_available and can_canfd_blended
     self._stock_like_acc_available = available
 
-    stock_like_desc = tr("Test feature. sunnypilot drives the cruise like the car's own adaptive cruise: it uses only the front radar " +
-                         "and the car's camera, not the sunnypilot driving model. It does not brake for standing cars at highway speed. " +
-                         "Needs sunnypilot Longitudinal Control (Alpha) and Radar Tracks set to full radar; without the radar's " +
-                         "track messages the car stays on the normal cruise. Applies at the next drive.")
+    mode = self._stock_like_acc_mode()
+    mode_desc = (tr("openpilot: the normal sunnypilot cruise."),
+                 tr("Stock Copy: the cruise is a copy of the car's own adaptive cruise (frozen)."),
+                 tr("Tuned: the copy with this fork's tuning (for example the following distances)."))[mode]
+    stock_like_desc = tr("Test feature. The Stock Copy and Tuned cruise drive like the car's own adaptive cruise: they use only the front " +
+                         "radar and the car's camera, not the sunnypilot driving model. They do not brake for standing cars at highway " +
+                         "speed. Need sunnypilot Longitudinal Control (Alpha) and Radar Tracks set to full radar; without the radar's " +
+                         "track messages the car stays on the normal cruise. Applies at the next drive.") + " " + mode_desc
     long_enabled = ui_state.has_longitudinal_control
     full_radar = int(ui_state.params.get("RadarTracks", return_default=True) or 0) == 2
     disabled = not ui_state.is_offroad() or not long_enabled or not full_radar
@@ -162,10 +177,11 @@ class ForkFeaturesLayout(Widget):
       stock_like_desc = tr("This feature is unavailable because sunnypilot Longitudinal Control (Alpha) is not enabled.")
     elif not full_radar:
       stock_like_desc = tr("This feature is unavailable because Radar Tracks is not set to full radar.")
-    self._stock_like_acc_toggle.action_item.set_enabled(not disabled)
-    self._stock_like_acc_toggle.set_description(stock_like_desc)
-    self._stock_like_acc_toggle.show_description(True)
-    self._stock_like_acc_toggle.set_visible(available)
+    self._stock_like_acc_setting.action_item.set_enabled(not disabled)
+    self._stock_like_acc_setting.action_item.set_selected_button(mode)  # follows the param (sunnylink can change it)
+    self._stock_like_acc_setting.set_description(stock_like_desc)
+    self._stock_like_acc_setting.show_description(True)
+    self._stock_like_acc_setting.set_visible(available)
 
   def _update_state(self):
     super()._update_state()
@@ -193,7 +209,7 @@ class ForkFeaturesLayout(Widget):
     super().show_event()
     self._scroller.show_event()
     # mirror changes made elsewhere (sunnylink, ui_state clearing a parent setting)
-    self._stock_like_acc_toggle.action_item.set_state(self._params.get_bool("HyundaiStockLikeAcc"))
+    self._stock_like_acc_setting.action_item.set_selected_button(self._stock_like_acc_mode())
     self._speed_dep_toggle.action_item.set_state(self._params.get_bool("SpeedDependentTorqueToggle"))
     self._moment_learner_toggle.action_item.set_state(self._params.get_bool("SpeedDependentTorqueMomentToggle"))
     self._draw_radar_tracks_toggle.action_item.set_state(self._params.get_bool("DrawRadarTracks"))
