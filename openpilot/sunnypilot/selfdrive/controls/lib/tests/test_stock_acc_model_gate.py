@@ -224,6 +224,34 @@ class TestModelGate(unittest.TestCase):
     self.assertTrue(all(out[:gate.hold_n]))
     self.assertFalse(out[-1])
 
+  def test_a_stop_plan_opens_it_at_low_speed(self):
+    # a slow approach to a stop line: below ~2 m/s the deep trigger cannot open (the drop cannot exceed the speed), the stop plan can
+    for v in (0.8, 1.2, 1.8):
+      with self.subTest(v=v):
+        gate = StockAccModelGate()
+        plan = np.maximum(0.0, v - 0.5 * T).tolist()  # stops within 2 s
+        self.assertFalse(any(run(gate, 3, v, plan)))
+        out = [gate.update(v, plan, False, 0.0, -0.3) for _ in range(10)]
+        self.assertTrue(out[-1])
+        self.assertEqual(out.index(True), gate.open_n - 1 - 3)  # after OPEN_S (3 frames counted above, the count was not reset)
+        self.assertEqual(gate.trigger, 'plan stop')
+    # not at standstill-like speeds (that is the model's shouldStop)
+    gate = StockAccModelGate()
+    self.assertFalse(any(gate.update(0.3, flat_plan(0.0), False, 0.0, -0.3) for _ in range(20)))
+
+  def test_a_stop_plan_does_not_open_it_when_the_model_asks_to_go(self):
+    # a creeping restart: the plan is still low but the model's request is not braking
+    v = 1.0
+    plan = np.maximum(0.0, v - 0.5 * T).tolist()
+    for a_model in (G.STOP_OPEN_A + 0.01, 0.0, G.GO_A + 0.01, 0.3, 1.0):
+      gate = StockAccModelGate()
+      self.assertFalse(any(gate.update(v, plan, False, 0.0, a_model) for _ in range(40)))
+    gate = StockAccModelGate()
+    self.assertTrue(run(gate, 10, v, plan)[-1])  # no request given: not a go
+    # a request that brakes opens it
+    gate = StockAccModelGate()
+    self.assertTrue([gate.update(v, plan, False, 0.0, G.STOP_OPEN_A - 0.01) for _ in range(10)][-1])
+
   def test_a_short_dropout_of_should_stop_at_standstill_keeps_it_open(self):
     # the model's shouldStop flickers while the car stands and the plan is still a stop (9 dropouts of 0.35-1.35 s in 67 min of standing)
     for drop_s in (0.4, 0.7, 1.0, 1.4):

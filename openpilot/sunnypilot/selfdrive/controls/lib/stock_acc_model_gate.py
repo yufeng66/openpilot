@@ -10,6 +10,8 @@ drops modestly below the speed of the car. A stop, queue or slow-traffic plan dr
   stop   the model's own action.shouldStop (it is raised only when the car is nearly stopped: it holds the stop, it does not give lead time)
   deep   the lowest planned speed from ~1 s to 10 s is below the car's speed by more than max(OPEN_ABS, OPEN_FRAC * v), held for OPEN_S
   curve  the curve offset (CurveSpeed) is below CURVE_ON, held for OPEN_S
+  plan stop  the plan ends at a near stop (see below) while the car rolls at STOP_OPEN_V or faster and the model's request brakes (below
+             STOP_OPEN_A), held for OPEN_S: the slow approach to a stop. A creeping restart has a positive request and does not open it
 The gate opens on a trigger and closes after the plan has been inside the smaller release margins for HOLD_S (hysteresis plus hold).
 A plan that comes to a near stop (lowest speed below STOP_KEEP_V) also keeps the gate open, unless the model's own request asks to go (above
 GO_A). The drop below the car's speed can never exceed the car's own speed, so at low speed the margins above cannot hold the gate until the
@@ -39,6 +41,8 @@ OPEN_S = 0.25              # a trigger must hold this long to open the gate (a s
 HOLD_S = 1.5               # the gate closes this long after the last frame that met a keep condition
 STOP_HOLD_S = 0.3          # ... when that frame was kept by the model's shouldStop or a stop plan alone (at v < STOP_KEEP_V)
 GO_A = 0.1                 # m/s^2, the model's own request above this shows a go: a stop plan does not keep the gate open then
+STOP_OPEN_V = 0.6          # m/s, a stop plan opens the gate from this speed on (below ~2 m/s the deep trigger cannot open it)
+STOP_OPEN_A = -0.05        # m/s^2, ... and only while the model's own request brakes (a creeping restart's request is positive)
 STOP_KEEP_V = 0.5          # m/s, the gate stays open while the plan's lowest speed is below this (the plan is a stop; shouldStop comes later)
 ONSET_JERK = 1.5           # m/s^3, when the gate opens the model's request falls from its starting level to the model's own request at this rate
 ONSET_START_MAX = 1.5      # m/s^2, the starting level is the planner's own request (the cruise law's), at most this
@@ -89,13 +93,14 @@ class StockAccModelGate:
     # its request is the first sign of the go)
     plan_stop = math.isfinite(low) and low < STOP_KEEP_V and not a_model > GO_A
 
+    stop_open = plan_stop and v >= STOP_OPEN_V and a_model < STOP_OPEN_A
     if not self.on:
-      self._count = self._count + 1 if (deep_open or curve_open) else 0
+      self._count = self._count + 1 if (deep_open or curve_open or stop_open) else 0
       if stop or self._count >= self.open_n:
         self.on = True
-        self.trigger = 'stop' if stop else 'deep' if deep_open else 'curve'
+        self.trigger = 'stop' if stop else 'deep' if deep_open else 'curve' if curve_open else 'plan stop'
         self._since_keep = 0
-        self._hold_now = self.hold_n if (deep_open or curve_open) else self.stop_hold_n
+        self._hold_now = self.hold_n if (deep_open or curve_open or stop_open) else self.stop_hold_n
         self._on_frames = 0
         self._onset = None
         self._edge(v, low, curve_offset)
