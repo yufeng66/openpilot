@@ -370,6 +370,35 @@ class TestModelGate(unittest.TestCase):
           out = [gate.update(0.2, flat_plan(0.0), False, 0.0, 0.3, 0.0) for _ in range(gate.stop_hold_n + 3)]
           self.assertFalse(out[-1])
 
+  def test_the_onset_numbers_are_pinned(self):
+    # literal values (not the module's constants), so a changed constant is caught: base rate 1.5 m/s^3, 4.2 at a request of -1.2
+    # (1.5 + 3.0 * 0.9), the start capped at 1.5
+    for a_model, rate in ((-0.2, 1.5), (-0.3, 1.5), (-1.2, 4.2)):
+      with self.subTest(a_model=a_model):
+        gate = StockAccModelGate()
+        run(gate, 10, 20.0, stop_plan(20.0))
+        first, second = gate.onset(a_model, 1.0), gate.onset(a_model, 1.0)
+        self.assertAlmostEqual((first - second) / gate.dt, rate, places=6)
+    gate = StockAccModelGate()
+    run(gate, 10, 20.0, stop_plan(20.0))
+    self.assertAlmostEqual(gate.onset(-0.3, 3.0), 1.5)
+
+  def test_the_braking_rule_is_a_crawl_rule_with_a_dead_band(self):
+    # below STOP_KEEP_V a request above GO_A is a go once the car's own acceleration is -0.15 or more: a car at -0.05 (no longer braking,
+    # sensor noise) lets go of the stop
+    gate = StockAccModelGate()
+    gate.update(0.2, flat_plan(0.0), True, 0.0, -0.3, -0.5)
+    self.assertTrue(gate.on)
+    out = [gate.update(0.2, flat_plan(0.0), False, 0.0, 0.3, -0.05) for _ in range(gate.stop_hold_n + 3)]
+    self.assertFalse(out[-1])
+    # at STOP_KEEP_V and above the car's own acceleration does not matter: a go is a go even while the car brakes (the long hold applies)
+    gate = StockAccModelGate()
+    plan = np.maximum(0.0, 1.0 - 0.5 * T).tolist()
+    run(gate, 10, 1.0, plan, a_model=-0.3, a_ego=-0.5)
+    self.assertEqual(gate.trigger, 'plan stop')
+    out = run(gate, gate.hold_n + 5, 1.0, plan, a_model=0.3, a_ego=-0.5)
+    self.assertFalse(out[-1])
+
   def test_a_reset_that_closes_an_open_gate_is_logged(self):
     gate = StockAccModelGate()
     run(gate, 10, 20.0, stop_plan(20.0))

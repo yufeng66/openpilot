@@ -288,6 +288,20 @@ class TestPlannerModes(unittest.TestCase):
       p.update(make_sm(a_e2e=0.3, v_ego=0.4, should_stop_e2e=False, plan_v=flat_plan(0.0)))
     self.assertFalse(p.model_gate.on)
 
+  def test_mode_3_planner_hands_the_cars_own_acceleration_to_the_gate(self):
+    # the final crawl: the model's request turns positive while the car still brakes. The planner must hand carState.aEgo to the gate: with
+    # the car braking (-0.5) the gate holds, with the car no longer braking (0.0) the same request is a go and the gate lets go
+    FakeMpc.a_mpc = -2.0
+    for a_ego, held in ((-0.5, True), (0.0, False)):
+      with self.subTest(a_ego=a_ego):
+        p = planner(3)
+        for _ in range(40):
+          p.update(make_sm(a_e2e=-0.4, v_ego=0.2, should_stop_e2e=True, plan_v=flat_plan(0.0), a_ego=-0.5))
+        self.assertTrue(p.model_gate.on)
+        for _ in range(p.model_gate.stop_hold_n + p.model_gate.hold_n + 3):
+          p.update(make_sm(a_e2e=0.3, v_ego=0.4, should_stop_e2e=False, plan_v=flat_plan(0.0), a_ego=a_ego))
+        self.assertEqual(p.model_gate.on, held)
+
   def test_mode_3_should_stop_only_while_the_gate_is_open(self):
     FakeMpc.a_mpc = -2.0  # the optimizer and the cruise law (a_cruise about 0 at the set speed) would stop the car at 0.1 m/s
     p = run(3, prime=True, a_e2e=0.3, v_ego=0.1, v_cruise_kph=0.36, should_stop_e2e=False)

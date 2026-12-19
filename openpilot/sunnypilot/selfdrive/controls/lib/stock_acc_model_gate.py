@@ -14,8 +14,10 @@ drops modestly below the speed of the car. A stop, queue or slow-traffic plan dr
              STOP_OPEN_A), held for OPEN_S: the slow approach to a stop. A creeping restart has a positive request and does not open it
 The gate opens on a trigger and closes after the plan has been inside the smaller release margins for HOLD_S (hysteresis plus hold).
 A plan that comes to a near stop (lowest speed below STOP_KEEP_V) also keeps the gate open, unless the model's own request asks to go (above
-GO_A). The drop below the car's speed can never exceed the car's own speed, so at low speed the margins above cannot hold the gate until the
-model's shouldStop (v < 0.3) arrives. When only a stop keeps it open (the plan or shouldStop, no deep drop and no curve), the gate closes
+GO_A; below STOP_KEEP_V only once the car no longer brakes, its own acceleration at least GO_A_EGO_MIN: in the final crawl the request can
+turn positive while the car still brakes to the stop). The drop below the car's speed can never exceed the car's own speed, so at low
+speed the margins above cannot hold the gate until the model's shouldStop (v < 0.3) arrives. When only a stop keeps it open (the plan or
+shouldStop, no deep drop and no curve), the gate closes
 STOP_HOLD_S after the model lets go of the stop: the car must not wait for the model's slow restart when the Tuned cruise wants to go (a lead
 drives off). A short dropout of shouldStop while the plan still shows the stop does not close the gate.
 
