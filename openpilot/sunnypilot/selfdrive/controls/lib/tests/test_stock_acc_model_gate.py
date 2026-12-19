@@ -33,10 +33,10 @@ def flat_plan(v):
   return [v] * len(T)
 
 
-def run(gate, n, v, plan, stop=False, curve=0.0):
+def run(gate, n, v, plan, stop=False, curve=0.0, a_model=-1.0, a_ego=0.0):
   out = []
   for _ in range(n):
-    out.append(gate.update(v, plan, stop, curve))
+    out.append(gate.update(v, plan, stop, curve, a_model, a_ego))
   return out
 
 
@@ -75,16 +75,16 @@ class TestModelGate(unittest.TestCase):
     gate = StockAccModelGate()
     for k in range(200):
       plan = stop_plan(20.0) if k % 20 == 7 else flat_plan(20.0)  # one deep frame in twenty
-      self.assertFalse(gate.update(20.0, plan, False, 0.0))
+      self.assertFalse(gate.update(20.0, plan, False, 0.0, -1.0, 0.0))
     gate = StockAccModelGate()
     run(gate, gate.open_n - 1, 20.0, stop_plan(20.0))
-    self.assertFalse(gate.update(20.0, flat_plan(20.0), False, 0.0))  # the count starts over
+    self.assertFalse(gate.update(20.0, flat_plan(20.0), False, 0.0, -1.0, 0.0))  # the count starts over
     self.assertFalse(any(run(gate, gate.open_n - 1, 20.0, stop_plan(20.0))))
-    self.assertTrue(gate.update(20.0, stop_plan(20.0), False, 0.0))
+    self.assertTrue(gate.update(20.0, stop_plan(20.0), False, 0.0, -1.0, 0.0))
 
   def test_model_should_stop_opens_it_at_once_and_holds(self):
     gate = StockAccModelGate()
-    self.assertTrue(gate.update(0.0, flat_plan(0.0), True, 0.0))
+    self.assertTrue(gate.update(0.0, flat_plan(0.0), True, 0.0, -1.0, 0.0))
     self.assertEqual(gate.trigger, 'stop')
     self.assertTrue(all(run(gate, 200, 0.0, flat_plan(0.0), stop=True)))  # holds while the model says stop (a long red light)
     out = run(gate, gate.stop_hold_n + 5, 0.0, flat_plan(3.0), stop=False)  # the plan shows a go: the model lets the stop go
@@ -142,7 +142,7 @@ class TestModelGate(unittest.TestCase):
     gate = StockAccModelGate()
     run(gate, 10, v, stop_plan(v))
     run(gate, gate.hold_n - 3, v, flat_plan(v))
-    self.assertTrue(gate.update(v, stop_plan(v), False, 0.0))  # a new deep frame restarts the hold
+    self.assertTrue(gate.update(v, stop_plan(v), False, 0.0, -1.0, 0.0))  # a new deep frame restarts the hold
     self.assertTrue(all(run(gate, gate.hold_n, v, flat_plan(v))))
 
   def test_reset(self):
@@ -151,14 +151,14 @@ class TestModelGate(unittest.TestCase):
     self.assertTrue(gate.on)
     gate.reset()
     self.assertFalse(gate.on)
-    self.assertFalse(gate.update(20.0, flat_plan(20.0), False, 0.0))
+    self.assertFalse(gate.update(20.0, flat_plan(20.0), False, 0.0, -1.0, 0.0))
 
   def test_missing_or_bad_plans_do_not_open_it(self):
     gate = StockAccModelGate()
     for plan in ([], [1.0] * 5, [math.nan] * 33, [math.inf] * 33):
       self.assertFalse(any(run(gate, 20, 20.0, plan)))
     # but the model's stop still counts without a plan
-    self.assertTrue(gate.update(0.0, [], True, 0.0))
+    self.assertTrue(gate.update(0.0, [], True, 0.0, -1.0, 0.0))
 
   def test_negative_or_nan_speed(self):
     gate = StockAccModelGate()
@@ -194,14 +194,14 @@ class TestModelGate(unittest.TestCase):
           v, opened, n = v0, False, 0
           while v >= 0.3:
             plan = np.maximum(0.0, v - decel * T).tolist()
-            on = gate.update(v, plan, False, 0.0)
+            on = gate.update(v, plan, False, 0.0, -1.0, 0.0)
             opened = opened or on
             self.assertTrue(on or not opened, f'closed at v={v:.2f} before shouldStop')
             v -= decel * G.DT
             n += 1
             self.assertLess(n, 2000)
           self.assertTrue(opened)
-          self.assertTrue(gate.update(v, np.zeros(len(T)).tolist(), True, 0.0))
+          self.assertTrue(gate.update(v, np.zeros(len(T)).tolist(), True, 0.0, -1.0, 0.0))
 
   def test_recorded_stop_without_a_lead_keeps_it_open(self):
     # route 000001e8 (12-17): the car crawled at 0.35-0.4 m/s with the model's plan at 0 and its request still -0.36; the first version of the
@@ -209,7 +209,7 @@ class TestModelGate(unittest.TestCase):
     with open(os.path.join(os.path.dirname(__file__), 'stock_acc_gate_stop_000001e8.json')) as f:
       rows = json.load(f)['rows']
     gate = StockAccModelGate()
-    on = [gate.update(v, [v] * 10 + [low] * 23, bool(ss), cur, a) for v, low, a, ss, cur in rows]
+    on = [gate.update(v, [v] * 10 + [low] * 23, bool(ss), cur, a, 0.0) for v, low, a, ss, cur in rows]
     first = next(k for k, row in enumerate(rows) if on[k] and row[0] < 1.0)
     crawl = [k for k in range(first, len(rows)) if rows[k][1] < G.STOP_KEEP_V and rows[k][2] <= G.GO_A]
     self.assertGreater(len(crawl), 40)  # the crawl is in the data (plan at 0, the model's request still negative)
@@ -231,13 +231,13 @@ class TestModelGate(unittest.TestCase):
         gate = StockAccModelGate()
         plan = np.maximum(0.0, v - 0.5 * T).tolist()  # stops within 2 s
         self.assertFalse(any(run(gate, 3, v, plan)))
-        out = [gate.update(v, plan, False, 0.0, -0.3) for _ in range(10)]
+        out = [gate.update(v, plan, False, 0.0, -0.3, 0.0) for _ in range(10)]
         self.assertTrue(out[-1])
         self.assertEqual(out.index(True), gate.open_n - 1 - 3)  # after OPEN_S (3 frames counted above, the count was not reset)
         self.assertEqual(gate.trigger, 'plan stop')
     # not at standstill-like speeds (that is the model's shouldStop)
     gate = StockAccModelGate()
-    self.assertFalse(any(gate.update(0.3, flat_plan(0.0), False, 0.0, -0.3) for _ in range(20)))
+    self.assertFalse(any(gate.update(0.3, flat_plan(0.0), False, 0.0, -0.3, 0.0) for _ in range(20)))
 
   def test_a_stop_plan_does_not_open_it_when_the_model_asks_to_go(self):
     # a creeping restart: the plan is still low but the model's request is not braking
@@ -245,19 +245,19 @@ class TestModelGate(unittest.TestCase):
     plan = np.maximum(0.0, v - 0.5 * T).tolist()
     for a_model in (G.STOP_OPEN_A + 0.01, 0.0, G.GO_A + 0.01, 0.3, 1.0):
       gate = StockAccModelGate()
-      self.assertFalse(any(gate.update(v, plan, False, 0.0, a_model) for _ in range(40)))
+      self.assertFalse(any(gate.update(v, plan, False, 0.0, a_model, 0.0) for _ in range(40)))
     gate = StockAccModelGate()
     self.assertTrue(run(gate, 10, v, plan)[-1])  # no request given: not a go
     # a request that brakes opens it
     gate = StockAccModelGate()
-    self.assertTrue([gate.update(v, plan, False, 0.0, G.STOP_OPEN_A - 0.01) for _ in range(10)][-1])
+    self.assertTrue([gate.update(v, plan, False, 0.0, G.STOP_OPEN_A - 0.01, 0.0) for _ in range(10)][-1])
 
   def test_a_short_dropout_of_should_stop_at_standstill_keeps_it_open(self):
     # the model's shouldStop flickers while the car stands and the plan is still a stop (9 dropouts of 0.35-1.35 s in 67 min of standing)
     for drop_s in (0.4, 0.7, 1.0, 1.4):
       with self.subTest(drop_s=drop_s):
         gate = StockAccModelGate()
-        self.assertTrue(gate.update(0.0, flat_plan(0.0), True, 0.0))
+        self.assertTrue(gate.update(0.0, flat_plan(0.0), True, 0.0, -1.0, 0.0))
         self.assertTrue(all(run(gate, 100, 0.0, flat_plan(0.0), stop=True)))
         self.assertTrue(all(run(gate, round(drop_s / G.DT), 0.0, flat_plan(0.0), stop=False)))
         self.assertTrue(all(run(gate, 100, 0.0, flat_plan(0.0), stop=True)))
@@ -265,13 +265,13 @@ class TestModelGate(unittest.TestCase):
     for plan, a_model in ((flat_plan(0.0), 0.2), (flat_plan(2.0), 0.0), (flat_plan(2.0), 0.2)):
       gate = StockAccModelGate()
       run(gate, 100, 0.0, flat_plan(0.0), stop=True)
-      out = [gate.update(0.0, plan, False, 0.0, a_model) for _ in range(gate.stop_hold_n + 3)]
+      out = [gate.update(0.0, plan, False, 0.0, a_model, 0.0) for _ in range(gate.stop_hold_n + 3)]
       self.assertTrue(all(out[:gate.stop_hold_n]))
       self.assertFalse(out[-1])
     # a request that only wobbles around zero (inside GO_A) does not let go
     gate = StockAccModelGate()
     run(gate, 100, 0.0, flat_plan(0.0), stop=True)
-    self.assertTrue(all(gate.update(0.0, flat_plan(0.0), False, 0.0, G.GO_A * 0.9) for _ in range(100)))
+    self.assertTrue(all(gate.update(0.0, flat_plan(0.0), False, 0.0, G.GO_A * 0.9, 0.0) for _ in range(100)))
 
   def test_onset_starts_at_the_planners_request_and_falls_at_the_onset_jerk(self):
     gate = StockAccModelGate()
@@ -295,16 +295,80 @@ class TestModelGate(unittest.TestCase):
     run(gate, 10, 20.0, stop_plan(20.0))
     self.assertAlmostEqual(gate.onset(-0.3, 2.0), G.ONSET_START_MAX)
 
-  def test_onset_is_skipped_for_hard_braking_and_restarts_with_each_opening(self):
+  def test_onset_fall_rate_grows_with_depth_and_there_is_no_cliff(self):
+    # the fall of the ramp per second for a constant model request: continuous in the request (no jump at -1.0)
+    rates = []
+    for a_model in np.arange(-0.2, -2.01, -0.1):
+      gate = StockAccModelGate()
+      run(gate, 10, 20.0, stop_plan(20.0))
+      first, second = gate.onset(a_model, 1.0), gate.onset(a_model, 1.0)
+      rates.append((first - second) / gate.dt)
+    rates = np.array(rates)
+    self.assertAlmostEqual(rates[0], G.ONSET_JERK)  # shallow: the base rate
+    self.assertTrue(np.all(np.diff(rates) >= -1e-9))  # deeper is never slower
+    self.assertLess(np.max(np.abs(np.diff(rates))), 0.4)  # and no step between neighbouring depths (the old bypass at -1.0 was a cliff)
+    self.assertAlmostEqual(rates[-1], G.ONSET_JERK + G.ONSET_JERK_DEEP * (2.0 - G.ONSET_DEEP_FROM), places=3)
+
+  def test_onset_is_a_transition_only(self):
     gate = StockAccModelGate()
     run(gate, 10, 20.0, stop_plan(20.0))
-    self.assertAlmostEqual(gate.onset(-1.5, 1.0), -1.5)  # urgent: at once
-    self.assertAlmostEqual(gate.onset(-1.1, 1.0), -1.1)
+    out = [gate.onset(-0.3, 1.0) for _ in range(40)]
+    self.assertAlmostEqual(out[-1], -0.3)
+    # once it has met the model's request it follows it directly, in both directions and with any speed of change
+    self.assertAlmostEqual(gate.onset(-0.8, 1.0), -0.8)
+    self.assertAlmostEqual(gate.onset(0.4, 1.0), 0.4)
+    self.assertAlmostEqual(gate.onset(-1.4, 1.0), -1.4)
+    # while the ramp is still above the model's request, a change of the request is followed by the ramp (falls) or taken at once (rises)
+    gate = StockAccModelGate()
+    run(gate, 10, 20.0, stop_plan(20.0))
+    self.assertAlmostEqual(gate.onset(-0.3, 1.0), 1.0)
+    self.assertLess(gate.onset(-0.3, 1.0), 1.0)
+    self.assertAlmostEqual(gate.onset(1.2, 1.0), 1.2)
+    self.assertAlmostEqual(gate.onset(-0.3, 1.0), -0.3)  # done at once (the ramp had met the request)
+    # a new opening starts a new transition
     run(gate, gate.hold_n + 5, 20.0, flat_plan(20.0))
     self.assertFalse(gate.on)
     self.assertEqual(gate.onset(-0.5, 1.0), -0.5)
     run(gate, 10, 20.0, stop_plan(20.0))
-    self.assertAlmostEqual(gate.onset(-0.5, 1.0), 1.0)  # a new opening starts a new ramp (a_start 1.0)
+    self.assertAlmostEqual(gate.onset(-0.5, 1.0), 1.0)
+
+  def test_the_stop_triggers_have_no_onset(self):
+    gate = StockAccModelGate()
+    gate.update(0.0, flat_plan(0.0), True, 0.0, -0.3, 0.0)
+    self.assertEqual(gate.trigger, 'stop')
+    self.assertEqual(gate.onset(-0.3, 1.0), -0.3)
+    gate = StockAccModelGate()
+    run(gate, 10, 1.0, np.maximum(0.0, 1.0 - 0.5 * T).tolist(), a_model=-0.3)
+    self.assertEqual(gate.trigger, 'plan stop')
+    self.assertEqual(gate.onset(-0.3, 1.0), -0.3)
+    # a deep plan does
+    gate = StockAccModelGate()
+    run(gate, 10, 20.0, stop_plan(20.0))
+    self.assertEqual(gate.trigger, 'deep')
+    self.assertAlmostEqual(gate.onset(-0.3, 1.0), 1.0)
+
+  def test_a_request_that_turns_positive_while_the_car_still_brakes_is_not_a_go(self):
+    # a crawl to a stop at 0.3 m/s^2 (the final crawl), the model's request drifting to +0.3 while the car still brakes: the gate holds
+    for decel in (0.3, 0.5):
+      for r_end in (0.15, 0.3):
+        with self.subTest(decel=decel, r_end=r_end):
+          gate = StockAccModelGate()
+          v, t_low, n, opened = 6.0, None, 0, False
+          while v >= 0.3:
+            t = n * G.DT
+            if v < 0.6 and t_low is None:
+              t_low = t
+            a_model = -decel if t_low is None else min(-decel + (r_end + decel) * (t - t_low) / 0.3, r_end)
+            plan = np.maximum(0.0, v - decel * T).tolist()
+            on = gate.update(v, plan, False, 0.0, a_model, -decel)
+            opened = opened or on
+            self.assertTrue(on or not opened, f'closed at v={v:.2f}')
+            v -= decel * G.DT
+            n += 1
+          self.assertTrue(opened)
+          # and the same request with a car that no longer brakes is a go: the gate lets go
+          out = [gate.update(0.2, flat_plan(0.0), False, 0.0, 0.3, 0.0) for _ in range(gate.stop_hold_n + 3)]
+          self.assertFalse(out[-1])
 
   def test_a_reset_that_closes_an_open_gate_is_logged(self):
     gate = StockAccModelGate()

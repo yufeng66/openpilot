@@ -30,6 +30,7 @@ from openpilot.selfdrive.controls.lib import longitudinal_planner as lp
 if '_stub' in globals():
   sys.modules.pop(_stub.__name__, None)  # no stub left behind for other tests
 from openpilot.selfdrive.modeld.constants import ModelConstants
+from openpilot.sunnypilot.selfdrive.controls.lib import stock_acc_model_gate as G
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_hold import StopHold
 
 Source = log.LongitudinalPlan.LongitudinalPlanSource
@@ -266,15 +267,11 @@ class TestPlannerModes(unittest.TestCase):
     self.assertTrue(p.model_gate.on)
     self.assertGreater(out[k], 0.3)  # first open frame: not at the model's -0.4
     self.assertAlmostEqual(out[-1], -0.4, places=6)
-    self.assertLessEqual(max(-np.diff(out[k:])), p.model_gate.dt * 1.5 + 1e-6)
-    # hard braking asked: at once
-    p = planner(3)
-    for _ in range(60):
-      p.update(make_sm(a_e2e=-1.6, a_ego=0.6, v_cruise_kph=100.0, plan_v=flat_plan(20.0)))
-    for _ in range(p.model_gate.open_n):
-      p.update(make_sm(a_e2e=-1.6, a_ego=0.6, v_cruise_kph=100.0, plan_v=stop_plan(20.0)))
-    self.assertTrue(p.model_gate.on)
-    self.assertAlmostEqual(p.output_a_target, -1.6, places=6)
+    rate = G.ONSET_JERK + G.ONSET_JERK_DEEP * max(0.0, 0.4 - G.ONSET_DEEP_FROM)  # the model asks for -0.4
+    self.assertLessEqual(max(-np.diff(out[k:])), p.model_gate.dt * rate + 1e-6)
+    # the ramp is a transition only: after it met the model's request, a new request is followed at once
+    p.update(make_sm(a_e2e=-0.9, a_ego=0.6, v_cruise_kph=100.0, plan_v=stop_plan(20.0)))
+    self.assertAlmostEqual(p.output_a_target, -0.9, places=6)
 
   def test_mode_3_stop_plan_keeps_the_gate_open_until_the_model_asks_to_go(self):
     # the model's shouldStop is gone (a dropout, or the car creeps at 0.4 m/s before it comes) but the plan still ends at a stop: the gate holds
