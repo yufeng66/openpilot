@@ -5,7 +5,8 @@ Logs from before the field existed read 0 (capnp's default for a field the write
 """
 import unittest
 
-from openpilot.cereal import messaging
+from opendbc.car import structs
+from openpilot.cereal import custom, messaging
 from openpilot.sunnypilot.selfdrive.controls.controlsd_ext import ControlsExt
 
 
@@ -29,7 +30,21 @@ def state_control_ext(sm):
   return ext.state_control_ext(sm)
 
 
+class FakeParams:
+  """just enough of Params for ControlsExt.__init__: an empty CarParamsSP, 0 for every other key"""
+  def get(self, key, block=False, return_default=False):
+    return custom.CarParamsSP.new_message().to_bytes() if key == "CarParamsSP" else 0
+
+
 class TestUrgencyCopy(unittest.TestCase):
+  def test_the_planner_message_is_one_of_the_services_controlsd_listens_to(self):
+    """state_control_ext reads sm['longitudinalPlanSP']: if the service is not in the list that controlsd's SubMaster gets, that read fails (or the
+    urgency is always 0) on the car, and no test that hands over a fake SubMaster notices"""
+    ext = ControlsExt(structs.CarParams(), FakeParams())
+    self.assertIn('longitudinalPlanSP', ext.sm_services_ext)
+    self.assertIn('radarState', ext.sm_services_ext)
+    self.assertIn('selfdriveStateSP', ext.sm_services_ext)
+
   def test_copied_while_the_planner_is_alive(self):
     for u in (0.0, 0.25, 1.0):
       self.assertAlmostEqual(state_control_ext(FakeSM(u, True)).urgency, u, places=6)

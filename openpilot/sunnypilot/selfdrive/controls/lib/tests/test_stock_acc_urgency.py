@@ -7,6 +7,7 @@ untracked/stockacc_build/urgent_impl/equiv_check.py (max difference 0 on 272227 
 """
 import math
 import unittest
+from pathlib import Path
 
 import numpy as np
 
@@ -258,9 +259,10 @@ class TestLowerRequest(unittest.TestCase):
     """the independent implementation of the cross-read (xread/xu.py) on 4 windows of real drives: frames are consecutive, the persistence state starts
     at the first frame of each window. u must agree (the golden u is for LEAD_MAX 90 m: windows with a lead beyond 90 m can differ, so the radar
     state is cut at 90 m for this check); hard2 is checked against the plan."""
-    import os
-    g = '/home/yfeng/openpilot/untracked/stockacc_build/urgent/xread/golden_urgent.npz'
-    if not os.path.exists(g):
+    # the data is in the repo's untracked/ folder (never committed), found from this file's place: <repo>/openpilot/sunnypilot/selfdrive/controls/lib/tests.
+    # The test skips on a checkout (or a machine) that does not have the folder.
+    g = Path(__file__).resolve().parents[6] / 'untracked' / 'stockacc_build' / 'urgent' / 'xread' / 'golden_urgent.npz'
+    if not g.exists():
       self.skipTest('golden vectors not on this machine')
     z = np.load(g)
     for r in ('000001f4', '000001e7', '000001ef', '000001e8'):

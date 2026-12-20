@@ -15,6 +15,7 @@ import numpy as np
 
 from openpilot.cereal import log, messaging
 from opendbc.car import structs
+from opendbc.car.interfaces import ACCEL_MIN
 from opendbc.sunnypilot.car.hyundai.values import HyundaiFlagsSP
 
 try:
@@ -226,6 +227,34 @@ class TestUrgentBraking(unittest.TestCase):
     closing = {'present': True, 'dRel': 25.0, 'vRel': -12.0, 'vLead': 8.0, 'aLeadK': -3.0}
     self.assertAlmostEqual(self.run_hard(3, lead=steady).urgency, 0.3, places=9)
     self.assertAlmostEqual(self.run_hard(3, lead=closing).urgency, 1.0, places=9)
+
+  def test_each_radar_field_reaches_the_confirmation(self):
+    """the planner's call into StockAccUrgency passes (v_ego, present, dRel, vRel, vLead, aLeadK). The lead tests above saturate (the confirmation
+    is 1 or at its floor), so swapping vRel and vLead, passing 0 for v_ego or dropping aLeadK would pass them. This case has a mid-range
+    confirmation that moves with each of them (a code review on 12-19 found this untested)."""
+    from openpilot.sunnypilot.selfdrive.controls.lib import stock_acc_urgency as S
+    v, d, vrel, vlead, al = 18.0, 100.0, -6.0, 12.0, -0.8
+    want = S.confirmation(True, d, S.radar_need(v, d, vrel, vlead, al))
+    self.assertAlmostEqual(want, 0.625, places=6)
+    for swapped in (S.radar_need(v, d, vlead, vrel, al), S.radar_need(0.0, d, vrel, vlead, al), S.radar_need(v, d, vrel, vlead, 0.0)):
+      self.assertNotAlmostEqual(S.confirmation(True, d, swapped), want, places=3)  # each wrong wiring would give another value
+    lead = {'present': True, 'dRel': d, 'vRel': vrel, 'vLead': vlead, 'aLeadK': al}
+    p = self.run_hard(3, n=6, v_ego=v, lead=lead)
+    self.assertAlmostEqual(p.urgency, want, places=6)  # u_plan = 1
+
+  def test_the_published_request_never_goes_below_accel_min(self):
+    """the urgent rule lowers the request toward the model's hardest planned braking: a plan of -6 m/s^2 with a closing lead (u = 1) would give
+    about -6, and the planner's output stays at ACCEL_MIN (-3.5) all the same"""
+    closing = {'present': True, 'dRel': 25.0, 'vRel': -12.0, 'vLead': 8.0, 'aLeadK': -3.0}
+    with mock.patch.object(lp, 'Params') as P:
+      P.return_value.get.return_value = None
+      p = planner(3)
+    for _ in range(8):
+      p.update(make_sm(plan_a=hard_plan(-6.0), a_e2e=-0.4, lead=closing))
+    self.assertAlmostEqual(p.urgency, 1.0, places=9)
+    self.assertAlmostEqual(p.urgent_rule.hard2, -6.0, places=6)  # the rule asked for -6 ...
+    self.assertEqual(p.output_a_target, ACCEL_MIN)  # ... and the clip holds the output
+    self.assertEqual(ACCEL_MIN, -3.5)
 
   def test_the_kill_switch(self):
     for tune, on in ((None, True), ('{"net_mode": 2}', True), ('{"urgent": false}', False), ('{"net_mode": 2, "urgent": false}', False)):
