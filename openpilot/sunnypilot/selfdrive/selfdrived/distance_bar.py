@@ -10,6 +10,7 @@ The distance button cycles 4 -> 3 -> 2 -> 1 -> 4 where the stock-like cruise run
 before. Where it is not allowed the flag is never on, whatever the param holds (controller 1 and every other car read bar 3 for relaxed).
 """
 from openpilot.cereal import log
+from openpilot.common.swaglog import cloudlog
 
 PARAM = "HyundaiStockLikeAccBar4"
 RELAXED = int(log.LongitudinalPersonality.relaxed)
@@ -17,13 +18,39 @@ N_PERSONALITIES = len(log.LongitudinalPersonality.schema.enumerants)  # 3
 
 
 class DistanceBar:
+  """Every read and write of the param is guarded: a Params library older than params_keys.h raises UnknownKeyName for the new key, and selfdrived
+  must not die on it (on any car). A failed read is flag off, a failed write is dropped; the first failure is logged."""
+
   def __init__(self, params, allowed: bool, personality: int):
     self.params = params
     self.allowed = allowed
-    stored = bool(params.get_bool(PARAM))
+    self._logged = False
+    stored = self._get() if allowed else False  # the param is read only where bar 4 exists
     self.on = bool(allowed and stored and personality == RELAXED)
     if stored and allowed and not self.on:
-      params.put_bool(PARAM, False)  # a stored flag with another personality is stale
+      self._put(False)  # a stored flag with another personality is stale
+
+  def _get(self) -> bool:
+    try:
+      return bool(self.params.get_bool(PARAM))
+    except Exception:
+      self._log("read")
+      return False
+
+  def _put(self, val: bool) -> None:
+    try:
+      self.params.put_bool(PARAM, val)
+    except Exception:
+      self._log("write")
+
+  def _log(self, what: str) -> None:
+    if not self._logged:
+      self._logged = True
+      cloudlog.exception(f"distance bar: cannot {what} the param {PARAM}, bar 4 is not stored")
+
+  def _clear_stored(self) -> None:
+    if self._get():
+      self._put(False)
 
   def bars(self, personality: int) -> int:
     """the bar (1-4) the driver sees and the car is told"""
@@ -40,18 +67,18 @@ class DistanceBar:
         personality = RELAXED
       else:
         personality -= 1
-      self.params.put_bool(PARAM, self.on)
+      self._put(self.on)
     else:
       personality = (personality - 1) % N_PERSONALITIES
-      if self.params.get_bool(PARAM):  # the driver moved the bar in controller 1: a stored bar 4 is old
-        self.params.put_bool(PARAM, False)
+      self._clear_stored()  # the driver moved the bar in controller 1: a stored bar 4 is old
     return personality
 
   def personality_changed(self, personality: int) -> None:
-    """the personality param changed (the settings page, sunnylink): bar 4 holds only for relaxed"""
-    if self.on and personality != RELAXED:
+    """the personality param changed (the settings page, sunnylink): bar 4 holds only for relaxed. A stored flag is cleared too where bar 4 does not
+    exist (controller 1): it must not come back by itself when the personality is relaxed again and the mode is switched back."""
+    if personality != RELAXED:
       self.on = False
-      self.params.put_bool(PARAM, False)
+      self._clear_stored()
 
   def label(self, personality_name) -> str:
     """the name of the personality for the personalityChanged alert: it says 4 bars at bar 4"""

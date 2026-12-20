@@ -9,7 +9,7 @@ from unittest import mock
 
 from opendbc.car.structs import car
 from openpilot.cereal import custom, log, messaging
-from openpilot.common.params import Params
+from openpilot.common.params import Params, UnknownKeyName
 from openpilot.common.test import OpenpilotTestCase
 from openpilot.selfdrive.selfdrived.events import ET
 from openpilot.selfdrive.selfdrived.selfdrived import EventName, SelfdriveD, ButtonType
@@ -111,6 +111,24 @@ class TestDistanceBar(OpenpilotTestCase):
     back = DistanceBar(params, True, personality)  # nothing was pressed in controller 1: bar 4 is back
     self.assertEqual(back.bars(personality), 4)
 
+  def test_a_personality_chosen_in_controller_1_clears_the_stored_flag(self):
+    # bar 4, mode switched to controller 1, standard (or aggressive) and then relaxed again in the settings page, mode switched back:
+    # bar 4 must not come back by itself
+    for chosen in (Personality.standard, Personality.aggressive):
+      params = MemParams(**{PARAM: True})
+      c1 = DistanceBar(params, False, Personality.relaxed)
+      c1.personality_changed(chosen)
+      self.assertFalse(params.d[PARAM], chosen)
+      c1.personality_changed(Personality.relaxed)
+      back = DistanceBar(params, True, Personality.relaxed)
+      self.assertEqual(back.bars(Personality.relaxed), 3, chosen)
+
+  def test_relaxed_chosen_in_controller_1_keeps_the_stored_flag(self):
+    params = MemParams(**{PARAM: True})
+    c1 = DistanceBar(params, False, Personality.relaxed)
+    c1.personality_changed(Personality.relaxed)
+    self.assertTrue(params.d[PARAM])
+
   def test_a_personality_chosen_in_the_settings_ends_bar_4(self):
     params = MemParams()
     bar = DistanceBar(params, True, Personality.relaxed)
@@ -136,6 +154,47 @@ class TestDistanceBar(OpenpilotTestCase):
     self.assertTrue(params.get_bool(PARAM))
 
 
+class RaisingParams(MemParams):
+  """a Params library older than params_keys.h: the new key is unknown"""
+  def get_bool(self, key):
+    raise UnknownKeyName(key)
+
+  def put_bool(self, key, val):
+    raise UnknownKeyName(key)
+
+
+class TestParamUnknown(OpenpilotTestCase):
+  def test_nothing_raises_and_the_flag_is_off_with_an_unknown_key(self):
+    for allowed in (True, False):
+      with self.subTest(allowed=allowed), mock.patch("openpilot.sunnypilot.selfdrive.selfdrived.distance_bar.cloudlog") as cloudlog:
+        bar = DistanceBar(RaisingParams(), allowed, Personality.relaxed)
+        self.assertFalse(bar.on)
+        self.assertEqual(bar.bars(Personality.relaxed), 3)
+        personality = Personality.relaxed
+        for _ in range(6):
+          personality = bar.press(personality)  # the cycle itself works
+          bar.personality_changed(personality)
+          bar.label("relaxed")
+        self.assertIn(personality, (0, 1, 2))
+        self.assertLessEqual(cloudlog.exception.call_count, 1)  # logged once
+        self.assertGreaterEqual(cloudlog.exception.call_count, 1 if allowed else 0)
+
+  def test_the_cycle_still_has_four_bars_in_memory_with_an_unknown_key(self):
+    with mock.patch("openpilot.sunnypilot.selfdrive.selfdrived.distance_bar.cloudlog"):
+      bar = DistanceBar(RaisingParams(), True, Personality.relaxed)
+      personality, seen = Personality.relaxed, []
+      for _ in range(4):
+        personality = bar.press(personality)
+        seen.append(bar.bars(personality))
+    self.assertEqual(seen, [2, 1, 4, 3])
+
+  def test_the_param_is_not_read_where_bar_4_does_not_exist(self):
+    params = mock.MagicMock()
+    DistanceBar(params, False, Personality.relaxed)
+    params.get_bool.assert_not_called()
+    params.put_bool.assert_not_called()
+
+
 class FakeSM:
   """just enough of SubMaster for SelfdriveD.update_events with nothing happening: real default messages, every service alive"""
   def __init__(self):
@@ -159,11 +218,12 @@ class FakeSM:
     return self.data[key]
 
 
-def make_selfdrived(stock_like: bool, openpilot_long: bool = True, personality: int = Personality.relaxed, bar4: bool = False,
+def make_selfdrived(stock_like: bool, openpilot_long: bool = True, personality: int = Personality.relaxed, bar4: bool | None = False,
                     brand: str = 'hyundai') -> SelfdriveD:
   params = Params()
   params.put('LongitudinalPersonality', int(personality))
-  params.put_bool(PARAM, bar4)
+  if bar4 is not None:
+    params.put_bool(PARAM, bar4)
   CP = car.CarParams()
   CP.brand = brand
   CP.openpilotLongitudinalControl = openpilot_long
@@ -301,3 +361,45 @@ class TestSelfdrivedBar4(OpenpilotTestCase):
     self.run_params_thread_once(sd)
     self.assertEqual(published_bars(sd), (1, Personality.aggressive))
     self.assertFalse(Params().get_bool(PARAM))
+
+  def test_selfdrived_survives_an_unknown_key(self):
+    # a Params library without the new key: selfdrived starts, cycles, publishes and handles a personality change, on a stock-like and on another car
+    real_get, real_put = Params.get_bool, Params.put_bool
+
+    def get_bool(self, key, *a, **k):
+      if key == PARAM:
+        raise UnknownKeyName(key)
+      return real_get(self, key, *a, **k)
+
+    def put_bool(self, key, val, *a, **k):
+      if key == PARAM:
+        raise UnknownKeyName(key)
+      return real_put(self, key, val, *a, **k)
+
+    with mock.patch.object(Params, "get_bool", get_bool), mock.patch.object(Params, "put_bool", put_bool), \
+         mock.patch("openpilot.sunnypilot.selfdrive.selfdrived.distance_bar.cloudlog"):
+      for stock_like in (True, False):
+        sd = make_selfdrived(stock_like=stock_like, bar4=None)
+        release_gap_button(sd)
+        self.assertEqual(published_bars(sd)[0], 2)
+        Params().put('LongitudinalPersonality', int(Personality.aggressive))
+        self.run_params_thread_once(sd)
+        self.assertEqual(published_bars(sd), (1, Personality.aggressive))
+
+  def test_the_params_thread_ends_bar_4_before_the_personality_changes(self):
+    # the pair that goes out is never bar 4 with a personality other than relaxed: the flag is cleared first
+    sd = make_selfdrived(stock_like=True)
+    for _ in range(3):
+      release_gap_button(sd)
+    seen = []
+    real = sd.distance_bar.personality_changed
+
+    def spy(personality):
+      real(personality)
+      seen.append((sd.personality, published_bars(sd)))
+
+    sd.distance_bar.personality_changed = spy
+    Params().put('LongitudinalPersonality', int(Personality.aggressive))
+    self.run_params_thread_once(sd)
+    self.assertEqual(len(seen), 1)
+    self.assertEqual(seen[0], (Personality.relaxed, (3, Personality.relaxed)))  # still the old personality, already without bar 4

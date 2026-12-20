@@ -686,8 +686,8 @@ class SelfdriveD:
       self.disengage_on_accelerator = self.params.get_bool("DisengageOnAccelerator")
       personality = self.params.get("LongitudinalPersonality", return_default=True)
       if personality != self._personality_param:
+        self.distance_bar.personality_changed(personality)  # first: bar 4 never goes out with a personality other than relaxed
         self.personality = self._personality_param = personality
-        self.distance_bar.personality_changed(personality)
 
       self.mads.read_params()
       time.sleep(0.1)
