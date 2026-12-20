@@ -1,0 +1,553 @@
+"""
+Controller 4's stop-point target and gentle early braking (stock_acc_stop_target.py): the module alone, on synthetic plans.
+The plans are the model's own shape: constant deceleration to a stop at a ground place X* (or to a slow roll), on ModelConstants.T_IDXS.
+"""
+import dataclasses
+import math
+import unittest
+
+from openpilot.selfdrive.modeld.constants import ModelConstants
+from openpilot.sunnypilot.selfdrive.controls.lib import stock_acc_stop_target as S
+from openpilot.sunnypilot.selfdrive.controls.lib.stock_acc_stop_target import StockAccStopTarget, DEFAULT
+
+DT = 0.05
+T = list(ModelConstants.T_IDXS)
+INF = math.inf
+
+
+def plan_stop(v, d, vmin=0.0):
+  """(pos, vel): constant deceleration from v to vmin within the distance d (m); the car then keeps vmin. d <= 0: the stop is here"""
+  if d <= 0.05 or v <= vmin + 0.05:
+    return [0.0 + vmin * t for t in T], [vmin] * len(T)
+  a = (v * v - vmin * vmin) / (2.0 * d)
+  ts = (v - vmin) / a
+  pos, vel = [], []
+  for t in T:
+    if t < ts:
+      pos.append(v * t - 0.5 * a * t * t)
+      vel.append(v - a * t)
+    else:
+      pos.append(d + vmin * (t - ts))
+      vel.append(vmin)
+  return pos, vel
+
+
+def plan_late(v, d, a=2.0):
+  """(pos, vel): the car keeps v and brakes at a late moment with a constant deceleration a to stop at the place d (a far stop point)"""
+  d_brake = v * v / (2.0 * a)
+  t0 = max(d - d_brake, 0.0) / v
+  tb = v / a
+  pos, vel = [], []
+  for t in T:
+    if t <= t0:
+      pos.append(v * t)
+      vel.append(float(v))
+    elif t <= t0 + tb:
+      dt = t - t0
+      pos.append(v * t0 + v * dt - 0.5 * a * dt * dt)
+      vel.append(v - a * dt)
+    else:
+      pos.append(d)
+      vel.append(0.0)
+  return pos, vel
+
+
+def plan_cruise(v):
+  return [v * t for t in T], [float(v)] * len(T)
+
+
+def run(m, v, plan, n=1, lead=(False, 0.0), a_base=0.0, model_stop=False, override=False):
+  out = None
+  for _ in range(n):
+    out = m.update(v, plan[0], plan[1], lead[0], lead[1], a_base, model_stop, override)
+  return out
+
+
+class ClosedLoop:
+  """a perfect car (acceleration = the module's request, or the cruise acceleration a_cruise when the module has none) and a model plan that stops at the
+  ground place xs (a constant deceleration from the car's state); the module is the one under test"""
+
+  def __init__(self, v=12.0, xs=50.0, m=None, a_cruise=0.0, vmin=0.0, **kw):
+    self.m = m or StockAccStopTarget(DT, **kw)
+    self.v, self.x, self.xs, self.vmin, self.a_cruise = v, 0.0, xs, vmin, a_cruise
+    self.log = []
+
+  def step(self, xs=None, lead=(False, 0.0), model_stop=False, plan=None):
+    if xs is not None:
+      self.xs = xs
+    pos, vel = plan if plan is not None else plan_stop(self.v, self.xs - self.x, self.vmin)
+    out = self.m.update(self.v, pos, vel, lead[0], lead[1], self.a_cruise, model_stop)
+    a = min(self.a_cruise, out.a_req) if out.a_req < INF else self.a_cruise
+    v1 = max(self.v + a * DT, 0.0)
+    self.x += 0.5 * (self.v + v1) * DT
+    self.v = v1
+    self.log.append((out.state, out.a_req, out.should_stop, self.v, self.x, out.remaining))
+    return out
+
+  def run(self, secs, **kw):
+    for _ in range(round(secs / DT)):
+      self.step(**kw)
+    return self
+
+
+class TestGrid(unittest.TestCase):
+  def test_time_grid_is_the_models(self):
+    self.assertEqual(len(S.T_IDXS), ModelConstants.IDX_N)
+    for a, b in zip(S.T_IDXS, T, strict=True):
+      self.assertAlmostEqual(a, b, places=9)
+
+
+class TestTrigger(unittest.TestCase):
+  def test_arms_after_the_persistence(self):
+    m = StockAccStopTarget(DT)
+    plan = plan_stop(10.0, 40.0)
+    for i in range(3):
+      self.assertEqual(run(m, 10.0, plan).state, S.IDLE, i)
+    self.assertEqual(run(m, 10.0, plan).state, S.EARLY)  # 4 frames = 0.2 s
+
+  def test_a_gap_of_one_frame_is_tolerated_two_restart_the_count(self):
+    m = StockAccStopTarget(DT)
+    stop, cruise = plan_stop(10.0, 40.0), plan_cruise(10.0)
+    run(m, 10.0, stop, 3)
+    run(m, 10.0, cruise)  # one frame with no stop in the plan
+    self.assertEqual(run(m, 10.0, stop).state, S.EARLY)
+    m = StockAccStopTarget(DT)
+    run(m, 10.0, stop, 3)
+    run(m, 10.0, cruise, 2)
+    self.assertEqual(run(m, 10.0, stop, 3).state, S.IDLE)
+
+  def test_speed_window(self):
+    for v, armed in ((5.9, False), (6.1, True), (18.0, True), (18.1, False)):
+      m = StockAccStopTarget(DT)
+      self.assertEqual(run(m, v, plan_stop(v, 4.0 * v), 6).state == S.EARLY, armed, v)
+
+  def test_plan_conditions(self):
+    # the lowest speed must be below 2.5 m/s and below 0.55 x the speed, 1.5 to 9 s ahead
+    for vmin, armed in ((2.4, True), (2.6, False)):
+      m = StockAccStopTarget(DT)
+      self.assertEqual(run(m, 12.0, plan_stop(12.0, 48.0, vmin=vmin), 6).state == S.EARLY, armed, vmin)
+    m = StockAccStopTarget(DT)  # 7 m/s: 0.55 x 7 = 3.85, the plan's 2.4 is below both
+    self.assertEqual(run(m, 7.0, plan_stop(7.0, 28.0, vmin=2.4), 6).state, S.EARLY)
+    m = StockAccStopTarget(DT)  # 4.4 x ... the car at 6.1: 0.55 x 6.1 = 3.4: a plan that settles at 2.4 is fine, one that settles at 3.5 is not
+    self.assertEqual(run(m, 6.1, plan_stop(6.1, 28.0, vmin=3.5), 6).state, S.IDLE)
+    # the lowest speed already now (the car's own state, 0 s ahead) is not a stop plan
+    m = StockAccStopTarget(DT)
+    self.assertEqual(run(m, 10.0, ([0.0] * 33, [1.0] * 33), 6).state, S.IDLE)
+
+  def test_no_arm_with_a_lead_near(self):
+    for present, d, armed in ((True, 79.0, False), (True, 81.0, True), (False, 20.0, True), (True, math.nan, False)):
+      m = StockAccStopTarget(DT)
+      run(m, 10.0, plan_stop(10.0, 40.0), 12, lead=(present, d))
+      self.assertEqual(m.state in (S.EARLY, S.TRUST), armed, (present, d))
+
+  def test_a_lead_that_appears_releases_gently(self):
+    c = ClosedLoop(v=12.0, xs=80.0, a_cruise=0.0).run(4.0)
+    self.assertIn(c.m.state, (S.EARLY, S.TRUST))
+    a_before = c.log[-1][1]
+    self.assertLess(a_before, -0.5)
+    # a lead 50 m ahead: after lead_on_s (4 frames) the module releases; the request rises at no more than ju_rel, with no step
+    prev = a_before
+    seen_release = False
+    rises = []
+    for _ in range(80):
+      out = c.step(lead=(True, 50.0))
+      if out.state == S.RELEASE:
+        seen_release = True
+        if out.a_req < INF and prev < INF:
+          rises.append(out.a_req - prev)
+      if out.a_req < INF and prev < INF:
+        self.assertLessEqual(out.a_req - prev, DEFAULT.ju_rel * DT + 1e-9)
+        self.assertGreaterEqual(out.a_req - prev, -DEFAULT.jd_trust * DT - 1e-9)
+      prev = out.a_req
+    self.assertTrue(seen_release)
+    self.assertAlmostEqual(max(rises), DEFAULT.ju_rel * DT, places=6)  # the brake comes off at the release rate (3 m/s^3), no faster
+    self.assertEqual(c.m.state, S.IDLE)
+    self.assertEqual(c.log[-1][1], INF)
+
+
+class TestEarlyBraking(unittest.TestCase):
+  def test_request_starts_at_the_planners_own_and_falls_at_the_jerk_limit(self):
+    m = StockAccStopTarget(DT)
+    plan = plan_stop(12.0, 48.0, vmin=2.4)  # armed, not a trusted stop (2.4 m/s)
+    out = run(m, 12.0, plan, 4, a_base=0.2)
+    self.assertEqual(m.state, S.EARLY)
+    prev = out.a_req
+    self.assertAlmostEqual(prev, 0.2 - DEFAULT.jd_early * DT, places=6)  # starts at the planner's own request: no step
+    for _ in range(40):
+      out = m.update(12.0, plan[0], plan[1], False, 0.0, 0.2, False)
+      self.assertLessEqual(out.a_req, 0.2 + 1e-9)
+      self.assertGreaterEqual(out.a_req, prev - DEFAULT.jd_early * DT - 1e-9)  # no step: at most the jerk limit per frame
+      prev = out.a_req
+    self.assertAlmostEqual(prev, -DEFAULT.a_early, places=6)  # 12 m/s, 70 m: the need is 1.0 > A_EARLY
+
+  def test_request_is_the_need_when_it_is_below_the_early_level(self):
+    # a slow car with a far stop point: the need (v^2 / 2d = 0.6) is below the early level (0.7) and the request follows the need
+    c = ClosedLoop(v=6.5, xs=38.0, vmin=2.4, stop_target=False).run(2.0)
+    self.assertEqual(c.m.state, S.EARLY)
+    _, a, _, v, _, _ = c.log[-1]
+    self.assertAlmostEqual(a, -v * v / (2.0 * (c.m.x_goal - 3.0 - c.m.odo)), delta=0.02)
+    self.assertGreater(a, -DEFAULT.a_early + 0.05)
+
+  def test_early_level_follows_the_parameter(self):
+    for a_early in (0.5, 0.8):
+      m = StockAccStopTarget(DT, params=dataclasses.replace(DEFAULT, a_early=a_early))
+      out = run(m, 12.0, plan_stop(12.0, 48.0, vmin=2.4), 80)
+      self.assertAlmostEqual(out.a_req, -a_early, places=6)
+
+  def test_release_when_the_plan_shows_no_slowdown(self):
+    m = StockAccStopTarget(DT)
+    stop, cruise = plan_stop(12.0, 48.0, vmin=2.4), plan_cruise(12.0)
+    run(m, 12.0, stop, 60, a_base=0.1)
+    self.assertEqual(m.state, S.EARLY)
+    a0 = m._a_mod
+    self.assertLess(a0, -0.6)
+    # rel_s = 0.5 s (10 frames) after the plan stopped showing a slowdown: released at no more than ju_rel, up to the planner's own request
+    states = []
+    prev = a0
+    for _ in range(100):
+      out = m.update(12.0, cruise[0], cruise[1], False, 0.0, 0.1, False)
+      states.append(out.state)
+      if out.a_req < INF:
+        self.assertLessEqual(out.a_req - prev, DEFAULT.ju_rel * DT + 1e-9)
+        self.assertLessEqual(out.a_req, 0.1 + 1e-9)  # never above the planner's own request
+        prev = out.a_req
+    self.assertEqual(states[8], S.EARLY)  # not yet
+    self.assertEqual(states[-1], S.IDLE)
+    self.assertIn(S.RELEASE, states)
+    self.assertEqual(out.a_req, INF)
+
+  def test_the_module_never_asks_for_more_than_the_planners_request(self):
+    m = StockAccStopTarget(DT)
+    plan = plan_stop(12.0, 48.0, vmin=2.4)
+    for a_base in (0.5, 0.0, -0.3, -0.9, -2.0, 0.4):
+      out = run(m, 12.0, plan, 10, a_base=a_base)
+      if out.a_req < INF:
+        # the planner takes the minimum: the module's request may be above a lowered a_base (the planner's request stands), never above the earlier one
+        self.assertLessEqual(out.a_req, max(a_base, 0.5) + 1e-9)
+
+
+class TestTarget(unittest.TestCase):
+  def test_trust_after_the_stop_plan_holds(self):
+    m = StockAccStopTarget(DT)
+    plan = plan_stop(12.0, 48.0)
+    self.assertEqual(run(m, 12.0, plan, 4).state, S.EARLY)
+    self.assertEqual(run(m, 12.0, plan, 3).state, S.EARLY)
+    self.assertEqual(run(m, 12.0, plan, 1).state, S.TRUST)  # trust_s = 0.2 s: 4 frames in a row below 1.5 m/s
+
+  def test_a_roll_plan_above_the_trust_level_stays_early(self):
+    m = StockAccStopTarget(DT)
+    run(m, 12.0, plan_stop(12.0, 48.0, vmin=1.8), 60)
+    self.assertEqual(m.state, S.EARLY)
+    m = StockAccStopTarget(DT)
+    run(m, 12.0, plan_stop(12.0, 48.0, vmin=1.2), 60)
+    self.assertEqual(m.state, S.TRUST)
+
+  def test_request_formula_in_the_ground_frame(self):
+    # X* = 70 m, M = 3 m: the target is at 67 m. The perfect car follows -v^2 / (2 d), recomputed every frame: a constant deceleration to the target
+    c = ClosedLoop(v=12.0, xs=50.0).run(5.0)
+    for i, (st, a, _stop, v, x, rem) in enumerate(c.log):
+      if i > 60 and st == S.TRUST and a > -DEFAULT.cap + 1e-6 and v > DEFAULT.floor_v:
+        d = 50.0 - 3.0 - x
+        self.assertAlmostEqual(a, -(v * v) / (2.0 * max(d, DEFAULT.d_min)), delta=0.12)
+        self.assertAlmostEqual(rem, d, delta=0.5)  # (the test car integrates with the trapezoid rule, the module with the speed of the frame)
+
+  def test_perfect_car_stops_at_the_target(self):
+    for v, xs in ((12.0, 50.0), (9.0, 32.0), (15.0, 75.0)):
+      c = ClosedLoop(v=v, xs=xs).run(30.0)
+      stopped = [e for e in c.log if e[3] < DEFAULT.v_end]
+      self.assertTrue(stopped, (v, xs))
+      x_stop = stopped[0][4]
+      self.assertAlmostEqual(x_stop, xs - DEFAULT.margin, delta=1.5, msg=(v, xs))  # (v_end 0.3 and the floor stop a little late)
+
+  def test_cap(self):
+    c = ClosedLoop(v=15.0, xs=40.0).run(6.0)  # a stop that needs 2.8 m/s^2 in 37 m: the module asks for 2.0 at most
+    self.assertGreaterEqual(min(e[1] for e in c.log if e[1] < INF), -DEFAULT.cap - 1e-9)
+    self.assertAlmostEqual(min(e[1] for e in c.log if e[1] < INF), -DEFAULT.cap, places=6)
+
+  def test_floor_at_a_crawl(self):
+    c = ClosedLoop(v=1.5, xs=100.0, vmin=0.0)  # far from the target at a crawl: need = 0.01, the floor 0.35 finishes the stop
+    c.m._to(S.TRUST, 1.5)
+    c.m.x_goal = 100.0
+    for _ in range(20):
+      c.step()
+    self.assertGreater(c.log[-1][3], 0.5)
+    self.assertAlmostEqual(c.log[-1][1], -DEFAULT.floor_a, delta=0.01)  # the formula gives -0.01: the floor holds the request at -0.35
+
+  def test_the_distance_left_counts_at_least_d_min(self):
+    m = StockAccStopTarget(DT)
+    m.x_goal = m.odo + DEFAULT.margin + 0.5  # half a metre left to the target: the formula uses 1 m, not 0.5 (no big request at the last moment)
+    self.assertAlmostEqual(m._need(1.2), 1.2 ** 2 / (2.0 * DEFAULT.d_min), places=9)
+    m.x_goal = m.odo - 5.0  # the target is behind the car
+    self.assertAlmostEqual(m._need(1.2), 1.2 ** 2 / (2.0 * DEFAULT.d_min), places=9)
+    m.x_goal = None
+    self.assertIsNone(m._need(1.2))
+
+  def test_falls_and_rises_are_jerk_limited(self):
+    c = ClosedLoop(v=14.0, xs=40.0).run(8.0)
+    prev = None
+    for st, a, *_ in c.log:
+      if a < INF and prev is not None and prev < INF:
+        self.assertGreaterEqual(a - prev, -DEFAULT.jd_trust * DT - 1e-9)
+        # the rise: the target's own limit; when the module lets go (RELEASE) the brake comes off faster (ju_rel)
+        self.assertLessEqual(a - prev, (DEFAULT.ju_rel if st == S.RELEASE else DEFAULT.ju_trust) * DT + 1e-9)
+      prev = a
+
+  def test_a_brief_wrong_plan_does_not_release_the_brake(self):
+    c = ClosedLoop(v=12.0, xs=50.0).run(3.0)
+    self.assertEqual(c.m.state, S.TRUST)
+    a0 = c.log[-1][1]
+    xg0 = c.m.x_goal
+    # 5 frames (0.25 s) of a plan that shows a stop 25 m farther away, then the old stop again
+    for _ in range(5):
+      c.step(xs=75.0)
+    self.assertLessEqual(c.m.x_goal - xg0, DEFAULT.r_far * 5 * DT + 0.2)  # moved away by no more than r_far x the time (+ the car's drift)
+    self.assertLess(c.log[-1][1], a0 + 0.35)  # the request rises by at most about ju_trust x 0.25 s
+    c.step(xs=50.0)
+    self.assertEqual(c.m.state, S.TRUST)
+
+  def test_a_nearer_stop_point_is_taken_at_once(self):
+    c = ClosedLoop(v=12.0, xs=50.0).run(3.0)
+    xg0 = c.m.x_goal
+    for _ in range(3):  # the median of 3 readings follows after 2 frames
+      c.step(xs=40.0)
+    self.assertLess(c.m.x_goal, xg0 - 8.0)
+
+  def test_x_star_is_held_when_the_plan_shows_no_stop_for_a_moment(self):
+    c = ClosedLoop(v=12.0, xs=50.0).run(3.0)
+    xg0 = c.m.x_goal
+    for _ in range(15):  # 0.75 s of a plan with no stop (the car's speed all along)
+      c.step(plan=plan_cruise(c.v))
+    self.assertEqual(c.m.state, S.TRUST)
+    self.assertEqual(c.m.x_goal, xg0)
+    self.assertLess(c.log[-1][1], -0.5)  # still braking toward the same target
+    for _ in range(10):  # longer than hold_s = 1 s in all
+      c.step(plan=plan_cruise(c.v))
+    self.assertEqual(c.m.state, S.RELEASE)
+
+  def test_the_target_ignores_a_reading_closer_than_read_min_pos(self):
+    # near the end the plan's stop point is within 1.5 m of the car: no reading, the old target stays
+    c = ClosedLoop(v=12.0, xs=50.0).run(3.0)
+    xg0 = c.m.x_goal
+    c.step(plan=plan_stop(c.v, 1.0))
+    self.assertAlmostEqual(c.m.x_goal, xg0, places=6)
+
+
+class TestStop(unittest.TestCase):
+  def _to_stop(self, **kw):
+    c = ClosedLoop(v=10.0, xs=40.0, **kw)
+    for _ in range(600):
+      c.step()
+      if c.m.state == S.STOP:
+        break
+    self.assertEqual(c.m.state, S.STOP)
+    return c
+
+  def test_should_stop_from_the_end_speed(self):
+    c = ClosedLoop(v=10.0, xs=40.0)
+    for _ in range(600):
+      out = c.step()
+      if c.v >= DEFAULT.v_end:
+        self.assertFalse(out.should_stop)
+      if c.m.state == S.STOP:
+        break
+    self.assertTrue(out.should_stop)
+    self.assertLess(c.v, DEFAULT.v_end)
+    self.assertLess(out.a_req, 0.0)  # a negative request while stopped
+
+  def test_the_stop_ends_after_the_dwell(self):
+    c = self._to_stop()
+    n = 0
+    while c.m.state == S.STOP:
+      out = c.step()
+      n += 1
+      self.assertLess(n, 100)
+    self.assertEqual(c.m.state, S.DONE)
+    self.assertFalse(out.should_stop)
+    self.assertEqual(out.a_req, INF)
+    self.assertAlmostEqual(n * DT, DEFAULT.stop_dwell_s, delta=2 * DT)
+
+  def test_the_models_stop_takes_over(self):
+    c = self._to_stop()
+    out = c.step(model_stop=True)
+    self.assertEqual(out.state, S.DONE)  # the model's own shouldStop holds the car from here (the planner's stop candidates)
+    self.assertEqual(out.a_req, INF)
+
+  def test_a_lead_or_a_moving_car_ends_it(self):
+    c = self._to_stop()
+    for _ in range(6):
+      c.step(lead=(True, 10.0))
+    self.assertEqual(c.m.state, S.DONE)
+    c = self._to_stop()
+    c.v = 1.5
+    c.step()
+    self.assertEqual(c.m.state, S.DONE)
+
+  def test_done_is_silent_until_the_car_moves_off(self):
+    c = self._to_stop()
+    for _ in range(100):
+      if c.m.state != S.STOP:
+        break
+      c.step()
+    self.assertEqual(c.m.state, S.DONE)
+    # the car at 2.5 m/s (below rearm_v) with a plan that shows a stop: stays DONE and silent
+    for _ in range(40):
+      out = c.m.update(2.5, plan_stop(2.5, 20.0)[0], plan_stop(2.5, 20.0)[1], False, 0.0, 0.0, False)
+      self.assertEqual(out.state, S.DONE)
+      self.assertEqual(out.a_req, INF)
+      self.assertFalse(out.should_stop)
+    # above rearm_v: idle again; a stop plan at 10 m/s arms it as for any approach
+    out = c.m.update(3.5, *plan_cruise(3.5), False, 0.0, 0.0, False)
+    self.assertEqual(out.state, S.IDLE)
+    run(c.m, 10.0, plan_stop(10.0, 40.0), 6)
+    self.assertEqual(c.m.state, S.EARLY)
+
+  def test_stopped_without_a_trusted_plan_is_released(self):
+    m = StockAccStopTarget(DT)
+    run(m, 12.0, plan_stop(12.0, 48.0, vmin=2.0), 10)
+    self.assertEqual(m.state, S.EARLY)
+    out = run(m, 0.1, plan_stop(0.1, 30.0, vmin=2.0), 2)  # the car has stopped (the network did it); the module never trusted the stop
+    self.assertEqual(out.state, S.RELEASE)
+    self.assertFalse(out.should_stop)
+
+
+class TestSwitches(unittest.TestCase):
+  def test_both_off_is_silent(self):
+    m = StockAccStopTarget(DT, stop_target=False, early_brake=False)
+    for _ in range(100):
+      out = m.update(12.0, *plan_stop(12.0, 48.0), False, 0.0, 0.0, False)
+      self.assertEqual((out.state, out.a_req, out.should_stop), (S.IDLE, INF, False))
+
+  def test_stop_target_off_keeps_the_early_braking_only(self):
+    c = ClosedLoop(v=12.0, xs=50.0, stop_target=False).run(10.0)
+    states = {e[0] for e in c.log}
+    self.assertIn(S.EARLY, states)
+    self.assertNotIn(S.TRUST, states)
+    self.assertNotIn(S.STOP, states)
+    self.assertGreaterEqual(min(e[1] for e in c.log if e[1] < INF), -DEFAULT.a_early - 1e-9)
+
+  def test_early_brake_off_has_no_request_until_the_target(self):
+    m = StockAccStopTarget(DT, early_brake=False)
+    plan = plan_stop(12.0, 48.0, vmin=2.0)  # armed but not a trusted stop
+    out = run(m, 12.0, plan, 60, a_base=0.1)
+    self.assertEqual(m.state, S.EARLY)
+    self.assertEqual(out.a_req, INF)
+    out = run(m, 12.0, plan_stop(12.0, 48.0), 30, a_base=0.1)  # a trusted stop: the target works
+    self.assertEqual(m.state, S.TRUST)
+    self.assertLess(out.a_req, 0.0)
+
+
+class TestBadInput(unittest.TestCase):
+  def test_non_finite_values_do_not_raise_and_do_not_trigger(self):
+    nan, inf = math.nan, math.inf
+    bad_plans = [([nan] * 33, [nan] * 33), ([0.0] * 33, [inf] * 33), ([nan] * 33, plan_stop(10.0, 40.0)[1]), ([0.0] * 10, [1.0] * 10), ([], [])]
+    for pos, vel in bad_plans:
+      m = StockAccStopTarget(DT)
+      out = run(m, 10.0, (pos, vel), 20)
+      self.assertEqual((out.state, out.a_req), (S.IDLE, INF))
+    m = StockAccStopTarget(DT)
+    out = run(m, nan, plan_stop(10.0, 40.0), 20)
+    self.assertEqual((out.state, out.a_req), (S.IDLE, INF))
+    out = run(m, inf, plan_stop(10.0, 40.0), 20)  # not finite: nothing happens (an infinite speed would break the ground frame)
+    self.assertEqual(out.state, S.IDLE)
+
+  def test_a_bad_frame_in_the_middle_of_a_stop_changes_nothing_big(self):
+    c = ClosedLoop(v=12.0, xs=50.0).run(3.0)
+    a0, odo0 = c.log[-1][1], c.m.odo
+    out = c.m.update(math.nan, *plan_stop(10.0, 40.0), False, 0.0, 0.0, False)
+    self.assertEqual(out.a_req, a0)  # the request holds, no step
+    self.assertEqual(c.m.odo, odo0)
+    # a plan that is not usable: no reading, the target is held, the request continues
+    for _ in range(5):
+      out = c.m.update(c.v, [math.nan] * 33, [math.nan] * 33, False, 0.0, 0.0, False)
+      self.assertEqual(out.state, S.TRUST)
+      self.assertLess(out.a_req, 0.0)
+
+  def test_one_bad_number_in_the_plan_makes_it_unusable(self):
+    pos, vel = plan_stop(10.0, 40.0)
+    for i in (0, 12, 30):  # a NaN or an infinity at one point of the first 31: no trigger (the lowest speed of the rest must not count)
+      for bad in (math.nan, math.inf):
+        v2 = list(vel)
+        v2[i] = bad
+        m = StockAccStopTarget(DT)
+        out = run(m, 10.0, (pos, v2), 20)
+        self.assertEqual((out.state, out.a_req), (S.IDLE, INF), (i, bad))
+    p2 = list(pos)
+    q = max(range(31), key=lambda k: -vel[k] if True else 0)  # the first point of the lowest speed is the stop point: its position is bad
+    q = min(range(31), key=lambda k: (vel[k], k))
+    p2[q] = math.nan
+    m = StockAccStopTarget(DT)
+    for i in range(20):  # never armed, not even for a moment
+      out = run(m, 10.0, (p2, vel))
+      self.assertEqual((out.state, out.a_req), (S.IDLE, INF), i)
+    # a bad number beyond the 31 points that the rule reads does not matter
+    v3 = list(vel)
+    v3[32] = math.nan
+    m = StockAccStopTarget(DT)
+    self.assertEqual(run(m, 10.0, (pos, v3), 6).state, S.EARLY)
+
+  def test_non_finite_planner_request_or_lead_distance(self):
+    m = StockAccStopTarget(DT)
+    for i in range(20):
+      out = m.update(12.0, *plan_stop(12.0, 48.0), False, 0.0, math.nan, False)
+      self.assertFalse(math.isnan(out.a_req), i)  # no NaN request at any frame
+      if m.state == S.EARLY and i == 3:
+        self.assertAlmostEqual(out.a_req, -DEFAULT.jd_early * DT, places=9)  # a bad planner request counts as 0: the request starts from there, no step
+    self.assertEqual(m.state, S.TRUST)
+    self.assertTrue(math.isfinite(m._a_mod))
+    m = StockAccStopTarget(DT)
+    run(m, 12.0, plan_stop(12.0, 48.0), 20, lead=(True, math.inf))  # a lead with an infinite distance is not near
+    self.assertEqual(m.state, S.TRUST)
+
+  def test_override_in_idle_clears_the_count(self):
+    m = StockAccStopTarget(DT)
+    plan = plan_stop(10.0, 40.0)
+    run(m, 10.0, plan, 3)
+    run(m, 10.0, plan, 1, override=True)
+    self.assertEqual(run(m, 10.0, plan, 3).state, S.IDLE)  # the count restarted: 3 frames after the override are not 4
+    self.assertEqual(run(m, 10.0, plan, 1).state, S.EARLY)
+
+  def test_override_and_reset(self):
+    c = ClosedLoop(v=12.0, xs=50.0).run(4.0)
+    self.assertEqual(c.m.state, S.TRUST)
+    out = c.m.update(c.v, *plan_stop(c.v, 40.0), False, 0.0, 0.0, False, True)  # the driver on the pedals
+    self.assertEqual((out.state, out.a_req, out.should_stop), (S.IDLE, INF, False))
+    self.assertEqual(c.m.odo, 0.0)
+    self.assertIsNone(c.m.x_goal)
+    c = ClosedLoop(v=12.0, xs=50.0).run(4.0)
+    c.m.reset()
+    self.assertEqual((c.m.state, c.m.out.a_req, c.m.out.remaining), (S.IDLE, INF, 0.0))
+
+  def test_speed_below_zero_counts_as_zero(self):
+    m = StockAccStopTarget(DT)
+    run(m, -0.5, plan_stop(10.0, 40.0), 10)
+    self.assertEqual(m.state, S.IDLE)
+    self.assertEqual(m.odo, 0.0)
+
+
+class TestNoRegrets(unittest.TestCase):
+  """sequences of the study's kind: a roll, a green light, a red light"""
+
+  def test_a_green_light_during_the_approach_lets_the_car_go(self):
+    c = ClosedLoop(v=12.0, xs=50.0).run(4.0)
+    self.assertEqual(c.m.state, S.TRUST)
+    # the light turns green: the plan shows no stop any more; after hold_s the target is released gently and the car accelerates again
+    c.a_cruise = 0.5
+    for _ in range(100):
+      c.step(plan=plan_cruise(c.v))
+    self.assertEqual(c.m.state, S.IDLE)
+    self.assertEqual(c.log[-1][1], INF)
+    self.assertGreater(c.v, 3.0)  # not stopped
+
+  def test_the_roll_of_a_stop_sign_becomes_a_stop(self):
+    # a plan that rolls through at 1.2 m/s (the network's request would turn positive): the target stops the car short of the roll's place
+    c = ClosedLoop(v=11.0, xs=40.0, vmin=1.2)
+    for _ in range(40 * 20):
+      c.step()
+      if c.m.state in (S.STOP, S.DONE):
+        break
+    self.assertIn(c.m.state, (S.STOP, S.DONE))
+    self.assertLess(c.log[-1][4], 42.0)  # short of the plan's stop point
+
+
+if __name__ == '__main__':
+  unittest.main()

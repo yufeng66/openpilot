@@ -207,6 +207,10 @@ struct LongitudinalPlanSP @0xf35cc4560bbf6ec2 {
   events @6 :List(OnroadEventSP.Event);
   e2eAlerts @7 :E2eAlerts;
   urgency @8 :Float32;  # fork: controller 4's urgent braking, 0 to 1 (stock_acc_urgency.py); 0 = none (also in logs from before it existed)
+  # fork: controller 4's stop-point target and gentle early braking (stock_acc_stop_target.py); 0 in logs from before it existed
+  stopTargetDist @9 :Float32;   # m: the distance left to the target (the plan's stop point minus 3 m); 0 = no target
+  stopTargetAccel @10 :Float32;  # m/s^2: the module's own request while it is active; 0 = none
+  stopTargetState @11 :Float32;  # 0 idle, 1 early braking, 2 stop-point target, 3 stopped (reports the stop), 4 done (silent until the car moves off), 5 releasing
 
   deprecated :group {
     dec @0 :DynamicExperimentalControlDEPRECATED;
