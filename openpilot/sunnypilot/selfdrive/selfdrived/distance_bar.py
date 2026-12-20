@@ -15,6 +15,7 @@ from openpilot.common.swaglog import cloudlog
 PARAM = "HyundaiStockLikeAccBar4"
 RELAXED = int(log.LongitudinalPersonality.relaxed)
 N_PERSONALITIES = len(log.LongitudinalPersonality.schema.enumerants)  # 3
+RELAXED_NAME = next(k for k, v in log.LongitudinalPersonality.schema.enumerants.items() if v == RELAXED)
 
 
 class DistanceBar:
@@ -53,8 +54,9 @@ class DistanceBar:
       self._put(False)
 
   def bars(self, personality: int) -> int:
-    """the bar (1-4) the driver sees and the car is told"""
-    return 4 if self.on else personality + 1
+    """the bar (1-4) the driver sees and the car is told. Bar 4 only with the personality relaxed, so the pair (bar 4, another personality) cannot be
+    published, even when the personality moves between two steps of selfdrived (the button thread and the params thread)."""
+    return 4 if (self.on and personality == RELAXED) else personality + 1
 
   def press(self, personality: int) -> int:
     """the distance button was released: the new personality; the flag and both params are updated"""
@@ -82,4 +84,4 @@ class DistanceBar:
 
   def label(self, personality_name) -> str:
     """the name of the personality for the personalityChanged alert: it says 4 bars at bar 4"""
-    return f"{personality_name} (4 bars)" if self.on else str(personality_name)
+    return f"{personality_name} (4 bars)" if (self.on and str(personality_name) == RELAXED_NAME) else str(personality_name)

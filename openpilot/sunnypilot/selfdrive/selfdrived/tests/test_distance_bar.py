@@ -146,6 +146,18 @@ class TestDistanceBar(OpenpilotTestCase):
     self.press_n(bar, 3, Personality.relaxed)
     self.assertEqual(bar.label("relaxed"), "relaxed (4 bars)")
 
+  def test_bar_4_is_published_only_with_the_personality_relaxed(self):
+    """the personality can move (settings page, sunnylink) between the press and the publish: the pair (bar 4, another personality) must not exist"""
+    bar = DistanceBar(MemParams(), True, Personality.relaxed)
+    self.press_n(bar, 3, Personality.relaxed)
+    self.assertTrue(bar.on)
+    self.assertEqual(bar.bars(Personality.relaxed), 4)
+    for other in (Personality.standard, Personality.aggressive):
+      self.assertTrue(bar.on)  # the flag is still on: the params thread has not yet called personality_changed
+      self.assertEqual(bar.bars(other), int(other) + 1)
+      self.assertEqual(bar.label("standard" if other == Personality.standard else "aggressive"),
+                       "standard" if other == Personality.standard else "aggressive")
+
   def test_the_param_is_registered_as_a_persistent_bool(self):
     params = Params()
     self.assertTrue(params.check_key(PARAM))
