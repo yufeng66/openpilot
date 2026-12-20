@@ -145,12 +145,12 @@ class TestTrigger(unittest.TestCase):
     self.assertIn(c.m.state, (S.EARLY, S.TRUST))
     a_before = c.log[-1][1]
     self.assertLess(a_before, -0.5)
-    # a lead 50 m ahead: after lead_on_s (4 frames) the module releases; the request rises at no more than ju_rel, with no step
+    # a lead 6 m ahead (before the target): after lead_on_s (4 frames) the module releases; the request rises at no more than ju_rel, with no step
     prev = a_before
     seen_release = False
     rises = []
     for _ in range(80):
-      out = c.step(lead=(True, 50.0))
+      out = c.step(lead=(True, 6.0))
       if out.state == S.RELEASE:
         seen_release = True
         if out.a_req < INF and prev < INF:
@@ -564,75 +564,129 @@ def to_final_approach(v_to=2.8, xs=50.0, **kw):
 
 
 class TestLeadInTheFinalMetres(unittest.TestCase):
-  """review 12-20: below 3 m/s in the target and in the stop, a radar lead counts only when nearer than 8 m (the radar often shows the far side of a T at
-  13 to 18 m, and the cruise law has no target for it: nobody else would hold the car). Above 3 m/s the 80 m rule stands."""
+  """review 12-20 and drive 1f8 12-20: with a trusted stop point (target and stop) a radar lead counts for the release only when it is nearer than the distance
+  left to the target plus 5 m (never more than 80 m), and a lead nearer than 8 m always counts. Reason: the radar often shows the far side of a T junction or an
+  intersection at 13 to 20 m (1f8 sign 3: a radar-only object at 20 m, model probability 0, at 3.1 to 3.2 m/s) and nobody else holds the car there.
+  The early braking has no stop point yet: the 80 m rule."""
 
-  def test_a_far_lead_below_3_ms_keeps_the_target_and_the_stop(self):
-    for d in (9.0, 13.6, 17.6, 40.0, 79.0):
+  def lead_at(self, c, offset):
+    """the lead distance that is `offset` m beyond the limit's centre: the distance left to the target, as the module computes it in its next frame"""
+    return c.m.x_goal - c.m.p.margin - (c.m.odo + c.v * DT) + offset
+
+  def frames(self, c, offset, n=12):
+    for _ in range(n):
+      c.step(lead=(True, self.lead_at(c, offset)))
+      if c.m.state == S.RELEASE:
+        break
+
+  def test_the_1f8_sign_3_case(self):
+    # TRUST at 3.1 to 3.5 m/s, the target 1 to 7 m ahead, a radar-only object at 20 m (it comes nearer as the car moves)
+    c = to_final_approach(v_to=3.45)
+    self.assertEqual(c.m.state, S.TRUST)
+    self.assertTrue(3.1 < c.v < 3.5, c.v)
+    self.assertTrue(1.0 < c.m.remaining < 7.0, c.m.remaining)
+    x0 = c.x
+    for _ in range(400):
+      c.step(lead=(True, 20.0 - (c.x - x0)))
+      if c.m.state in (S.STOP, S.DONE):
+        break
+    self.assertEqual(c.m.state, S.STOP)
+    self.assertTrue(c.log[-1][2])  # should_stop
+    self.assertLess(c.log[-1][3], 0.3)
+    for _ in range(10):  # the stop holds with the object ahead
+      c.step(lead=(True, 15.0))
+    self.assertEqual(c.m.state, S.STOP)
+    for _ in range(40):
+      c.step(lead=(True, 15.0))
+    self.assertEqual(c.m.state, S.DONE)  # the module's own 1.5 s
+
+  def test_a_far_lead_keeps_the_target_and_the_stop_at_any_speed(self):
+    for d in (13.6, 17.6, 40.0, 79.0):
       c = to_final_approach()
       self.assertEqual(c.m.state, S.TRUST)
-      self.assertLess(c.v, 3.0)
       for _ in range(400):
         c.step(lead=(True, d))
         if c.m.state in (S.STOP, S.DONE):
           break
-      self.assertEqual(c.m.state, S.STOP, d)  # the lead (a house across the T) did not release the car
-      self.assertTrue(c.log[-1][2])  # should_stop
-      self.assertLess(c.log[-1][3], 0.3)
-      for _ in range(10):  # in the stop too: a lead at 17 m does not end the hold early (1.5 s)
+      self.assertEqual(c.m.state, S.STOP, d)
+      for _ in range(10):
         c.step(lead=(True, d))
       self.assertEqual(c.m.state, S.STOP, d)
-      for _ in range(40):
-        c.step(lead=(True, d))
-      self.assertEqual(c.m.state, S.DONE, d)  # ... the module's own 1.5 s is over
 
-  def test_a_near_lead_below_3_ms_still_releases_the_target_and_the_stop(self):
-    for d in (3.0, 7.0, 7.9, math.nan):
+  def test_a_lead_before_the_target_releases(self):
+    for off in (-5.0, -1.0):  # rem 20: a lead at 15 m is before the target
+      c = to_final_approach(v_to=8.0)
+      self.assertGreater(c.m.remaining, 10.0)
+      self.frames(c, off)
+      self.assertEqual(c.m.state, S.RELEASE, off)
+
+  def test_the_margin_is_5_m(self):
+    for off, released in ((4.0, True), (6.0, False)):
+      c = to_final_approach(v_to=8.0)
+      self.assertTrue(c.m.remaining > 10.0)
+      self.frames(c, off)
+      self.assertEqual(c.m.state == S.RELEASE, released, off)
+    # in the stop too (the distance left is then about 0 or below: the 8 m floor)
+    for d, released in ((7.5, True), (8.5, False)):
       c = to_final_approach()
-      for _ in range(12):
+      for _ in range(400):
+        c.step()
+        if c.m.state == S.STOP:
+          break
+      for _ in range(6):
         c.step(lead=(True, d))
-      self.assertEqual(c.m.state, S.RELEASE, d)
-    c = to_final_approach()
-    for _ in range(400):
-      c.step()
-      if c.m.state == S.STOP:
-        break
-    self.assertEqual(c.m.state, S.STOP)
-    for _ in range(6):
-      c.step(lead=(True, 7.0))
-    self.assertEqual(c.m.state, S.DONE)
+      self.assertEqual(c.m.state == S.DONE, released, d)
 
-  def test_above_3_ms_the_80_m_rule_stands(self):
-    for d, released in ((40.0, True), (79.0, True), (81.0, False)):
-      c = ClosedLoop(v=12.0, xs=50.0).run(2.0)  # at about 10 m/s in the target
-      self.assertEqual(c.m.state, S.TRUST)
-      self.assertGreater(c.v, 3.0)
+  def test_the_8_m_floor(self):
+    for d, released in ((3.0, True), (7.5, True), (8.5, False)):
+      c = to_final_approach()
+      self.assertLess(c.m.remaining, 3.0)  # (so the margin gives less than 8 m)
       for _ in range(12):
         c.step(lead=(True, d))
+        if c.m.state == S.RELEASE:
+          break
       self.assertEqual(c.m.state == S.RELEASE, released, d)
 
-  def test_the_limit_is_on_the_speed_of_the_frame(self):
-    c = ClosedLoop(v=3.2, xs=30.0)
-    c.m._to(S.TRUST, 3.2)
-    c.m.x_goal = 30.0
-    for _ in range(6):
-      c.m.update(3.2, *plan_stop(3.2, 12.0), True, 17.0, 0.0, False)  # above 3.0 m/s: a lead at 17 m counts
-    self.assertNotEqual(c.m.state, S.TRUST)
-    c = ClosedLoop(v=2.9, xs=30.0)
-    c.m._to(S.TRUST, 2.9)
-    c.m.x_goal = 30.0
-    for _ in range(6):
-      c.m.update(2.9, *plan_stop(2.9, 12.0), True, 17.0, 0.0, False)
-    self.assertEqual(c.m.state, S.TRUST)
+  def test_no_distance_releases(self):
+    for rem_speed in (2.8, 8.0):
+      c = to_final_approach(v_to=rem_speed)
+      for _ in range(12):
+        c.step(lead=(True, math.nan))
+      self.assertEqual(c.m.state, S.RELEASE, rem_speed)
 
-  def test_early_braking_below_3_ms_keeps_the_80_m_rule(self):
-    # the 8 m limit is for the target and the stop only: in the early braking (no target, stop_target off) a lead at 17 m still releases it
-    m = StockAccStopTarget(DT, stop_target=False)
-    m._to(S.EARLY, 2.5)
-    m._a_mod = -0.5
-    for _ in range(6):
-      m.update(2.5, *plan_stop(2.5, 10.0), True, 17.0, 0.0, False)
-    self.assertEqual(m.state, S.RELEASE)
+  def test_never_more_than_80_m(self):
+    for d, released in ((79.0, True), (81.0, False)):
+      m = StockAccStopTarget(DT)
+      m._to(S.TRUST, 3.0)
+      m.x_goal = 103.0  # 100 m left to the target: the limit is min(80, 105)
+      for _ in range(6):
+        m.update(3.0, *plan_cruise(3.0), True, d, 0.0, False)
+      self.assertEqual(m.state != S.TRUST, released, d)  # (a release from a hand-made state is over in the same frame: IDLE)
+
+  def test_no_stop_point_falls_back_to_the_speed_rule(self):
+    # (no goal in the target is not reachable by the plan: set by hand) below 3 m/s only a lead nearer than 8 m counts, above it 80 m
+    for v, released in ((2.9, False), (3.2, True)):
+      m = StockAccStopTarget(DT)
+      m._to(S.TRUST, v)
+      m.x_goal = None
+      for _ in range(6):
+        m.update(v, *plan_cruise(v), True, 17.0, 0.0, False)
+      self.assertEqual(m.state != S.TRUST, released, v)
+
+  def test_early_braking_keeps_the_80_m_rule(self):
+    # no stop point yet (stop_target off keeps it in the early braking): a lead at 17 m below 3 m/s and at 50 m at 10 m/s release it (1f8 03:34:38)
+    for v, d in ((2.5, 17.0), (10.0, 50.0)):
+      m = StockAccStopTarget(DT, stop_target=False)
+      m._to(S.EARLY, v)
+      m._a_mod = -0.5
+      for _ in range(6):
+        m.update(v, *plan_stop(v, 4.0 * v), True, d, 0.0, False)
+      self.assertEqual(m.state, S.RELEASE, (v, d))
+    c = ClosedLoop(v=12.0, xs=50.0)  # the same in the default module in its first frames (EARLY before the trust)
+    c.step()
+    for _ in range(3):
+      c.step()
+    self.assertIn(c.m.state, (S.IDLE, S.EARLY))
 
   def test_the_lead_debounce(self):
     # on after 0.2 s (4 frames), counted again from where it left unless it was gone for 0.5 s (10 frames)
@@ -693,7 +747,7 @@ class TestPinnedNumbers(unittest.TestCase):
     self.assertEqual((d.v_arm_min, d.v_arm_max, d.stop_dwell_s, d.rearm_v), (6.0, 18.0, 1.5, 3.0))
     self.assertEqual((d.h_low, d.h_frac, d.t_min, d.t_max, d.arm_s), (2.5, 0.55, 1.5, 9.0, 0.2))
     self.assertEqual((d.jd_early, d.ju, d.ju_trust, d.ju_rel), (1.0, 0.8, 1.5, 3.0))
-    self.assertEqual((d.lead_on_s, d.rel_s, d.lead_final_v, d.lead_final_d, d.v_end), (0.2, 0.5, 3.0, 8.0, 0.3))
+    self.assertEqual((d.lead_on_s, d.rel_s, d.lead_final_v, d.lead_final_d, d.v_end, d.lead_margin), (0.2, 0.5, 3.0, 8.0, 0.3, 5.0))
 
   def test_numbers_in_the_behaviour(self):
     c = ClosedLoop(v=15.0, xs=75.0).run(8.0)  # the request reaches the cap 2.0 only for a stop that needs more than 1.5

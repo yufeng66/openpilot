@@ -59,8 +59,9 @@ class StopTargetParams:
   rel_s: float = 0.5         # s, the early braking is released this long after the plan stopped showing a slowdown
   lead_d: float = 80.0       # m, a radar lead nearer than this switches the module off (the cruise law handles leads)
   lead_on_s: float = 0.2     # s, a lead counts after this long
-  lead_final_v: float = 3.0  # m/s, in the target and in the stop below this speed (the final metres) a lead counts only when nearer than lead_final_d: ...
-  lead_final_d: float = 8.0  # m, ... the radar often shows the far side of a T junction (13 to 18 m) and nobody else holds the car there
+  lead_margin: float = 5.0   # m, with a trusted stop point (target and stop) a lead counts only when nearer than the distance left to the target plus this ...
+  lead_final_d: float = 8.0  # m, ... but a lead nearer than this always counts. The radar often shows the far side of a T or an intersection (13 to 20 m)
+  lead_final_v: float = 3.0  # m/s, with no stop point known (no goal): below this speed only a lead nearer than lead_final_d counts (the old rule)
   # early braking
   a_early: float = 0.7       # m/s^2, the deepest request of the early braking
   jd_early: float = 1.0      # m/s^3, the fall of the request while early
@@ -182,7 +183,12 @@ class StockAccStopTarget:
     plan = self._plan(plan_pos, plan_v)
 
     # the lead: counts after lead_on_s, and is gone after rel_s
-    lead_lim = p.lead_final_d if (self.state in (TRUST, STOP) and v < p.lead_final_v) else p.lead_d
+    lead_lim = p.lead_d
+    if self.state in (TRUST, STOP):
+      if self.x_goal is not None:  # a trusted stop point: only a lead before the target (plus the margin) can be the reason to let go, at any speed
+        lead_lim = min(p.lead_d, max(p.lead_final_d, self.x_goal - p.margin - self.odo + p.lead_margin))
+      elif v < p.lead_final_v:
+        lead_lim = p.lead_final_d
     near = bool(lead_present) and not lead_d >= lead_lim  # a lead with no distance (NaN) counts as near
     if near:
       self._lead_count += 1
