@@ -139,6 +139,37 @@ class TestWiring(unittest.TestCase):
         seen += on.stop_target_state != 0.0 and -1.0 < on.stop_target_accel < 0.0
     self.assertGreater(seen, 20)  # (the module was active with a request above the planner's)
 
+  def test_the_planner_hands_its_own_request_to_the_module(self):
+    # a_base (args[5]) is the lowest candidate before the module: with the gate open and the network braking (-1.2) it is that request, and the same as the
+    # output of a planner whose module is off (the module is idle in these frames, so the two planners stay in step)
+    on, off = make(3), make(3, '{"stop_target": false, "early_brake": false}')
+    got = []
+    real = on.stop_rule.update
+
+    def spy(*a, **k):
+      got.append(a)
+      return real(*a, **k)
+    on.stop_rule.update = spy
+    for _ in range(3):
+      sm = make_sm(v_ego=12.0, a_e2e=-1.2, plan_v=[12.0] * 33, should_stop_e2e=True)  # (a model stop opens the gate)
+      on.update(sm)
+      off.update(sm)
+      self.assertAlmostEqual(got[-1][5], float(off.output_a_target), places=6)
+      self.assertEqual(got[-1][0], 12.0)  # v_ego
+    self.assertLess(got[-1][5], -0.9)
+    # the lead: present and the distance
+    sm = make_sm(v_ego=12.0, a_e2e=-1.2, plan_v=[12.0] * 33, lead={'present': True, 'dRel': 23.0, 'vRel': 0.0, 'vLead': 12.0, 'aLeadK': 0.0})
+    on.update(sm)
+    self.assertEqual((got[-1][3], got[-1][4]), (True, 23.0))
+    # the model's stop and the driver's pedals
+    sm = make_sm(v_ego=12.0, a_e2e=-1.2, plan_v=[12.0] * 33, should_stop_e2e=True)
+    on.update(sm)
+    self.assertTrue(got[-1][6])
+    sm = make_sm(v_ego=12.0, a_e2e=-1.2, plan_v=[12.0] * 33)
+    sm['carState'].gasPressed = True
+    on.update(sm)
+    self.assertTrue(got[-1][7])
+
   def test_a_stop_ends_with_should_stop_and_then_a_go(self):
     d = Drive(v=12.0, xs=58.0, a_e2e=-0.2)
     for _ in range(900):

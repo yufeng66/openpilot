@@ -56,11 +56,11 @@ class StopTargetParams:
   t_max: float = 9.0         # s, ... and not beyond the horizon's end
   arm_s: float = 0.2         # s, the trigger must hold this long ...
   arm_gap: int = 1           # frames: ... a gap of this many frames in a row does not restart the count (the plan's lowest speed flickers around the limit)
-  keep_low: float = 3.5      # m/s, once armed the plan keeps the early braking while its lowest speed is below this ...
-  keep_frac: float = 0.8     # ... and below this fraction of the car's speed
   rel_s: float = 0.5         # s, the early braking is released this long after the plan stopped showing a slowdown
   lead_d: float = 80.0       # m, a radar lead nearer than this switches the module off (the cruise law handles leads)
   lead_on_s: float = 0.2     # s, a lead counts after this long
+  lead_final_v: float = 3.0  # m/s, in the target and in the stop below this speed (the final metres) a lead counts only when nearer than lead_final_d: ...
+  lead_final_d: float = 8.0  # m, ... the radar often shows the far side of a T junction (13 to 18 m) and nobody else holds the car there
   # early braking
   a_early: float = 0.7       # m/s^2, the deepest request of the early braking
   jd_early: float = 1.0      # m/s^3, the fall of the request while early
@@ -132,6 +132,7 @@ class StockAccStopTarget:
     self._arm_count = 0
     self._arm_gap = 0
     self._rel_count = 0
+    self._rel_rate = self.p.ju_rel  # the rise of the request in RELEASE (set when it starts)
     self._trust_count = 0
     self._no_read = 0
     self._lead_count = 0
@@ -181,7 +182,8 @@ class StockAccStopTarget:
     plan = self._plan(plan_pos, plan_v)
 
     # the lead: counts after lead_on_s, and is gone after rel_s
-    near = bool(lead_present) and not lead_d >= p.lead_d  # a lead with no distance (NaN) counts as near
+    lead_lim = p.lead_final_d if (self.state in (TRUST, STOP) and v < p.lead_final_v) else p.lead_d
+    near = bool(lead_present) and not lead_d >= lead_lim  # a lead with no distance (NaN) counts as near
     if near:
       self._lead_count += 1
       self._lead_off = 0
@@ -239,6 +241,8 @@ class StockAccStopTarget:
       if v < p.floor_v:
         a = max(a, p.floor_a)
       a_des = -a
+      if self._no_read > 0 and math.isfinite(self._a_mod):
+        a_des = max(a_des, self._a_mod)  # the plan shows no stop reading: the brake does not get deeper (a false stop plan of 0.4 s must not cost 1.5 m/s^2)
     elif self.state == STOP:
       a_des = -p.stop_a
     if self.state in (EARLY, TRUST, STOP):
@@ -252,7 +256,7 @@ class StockAccStopTarget:
       else:
         self._a_mod = min(a_des, self._a_mod + (p.ju if self.state == EARLY else p.ju_trust) * self.dt)
     elif self.state == RELEASE:
-      self._a_mod = min(a_base, self._a_mod + p.ju_rel * self.dt)
+      self._a_mod = min(a_base, self._a_mod + self._rel_rate * self.dt)
       if self._a_mod >= a_base:
         self._to(IDLE, v)
         self._a_mod = math.inf
@@ -300,8 +304,7 @@ class StockAccStopTarget:
       self._to(RELEASE, v)
       return
     if self.state == EARLY:
-      keep = plan is not None and read_ok and low < p.keep_low and low < p.keep_frac * v
-      self._rel_count = 0 if keep else self._rel_count + 1
+      self._rel_count = 0 if read_ok else self._rel_count + 1  # (read_ok: the plan's lowest speed is below keep_trust_v, its stop point is ahead)
       if v < p.v_end:  # stopped without a trusted stop: the network's own decision stands
         self._to(RELEASE, v)
         return
@@ -340,6 +343,8 @@ class StockAccStopTarget:
       self._a_mod = math.inf
     if state == DONE:
       self.x_goal = None
+    if state == RELEASE:  # from the early braking the brake comes off at the early rise rate, from the target at the release rate
+      self._rel_rate = self.p.ju if old == EARLY else self.p.ju_rel
     self._on_frames = 0
     cloudlog.info({"event": "stock-like cruise stop target", "from": old, "to": state, "v_ego": round(v, 2)})
 
