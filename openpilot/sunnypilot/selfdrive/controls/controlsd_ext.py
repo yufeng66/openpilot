@@ -10,6 +10,7 @@ import openpilot.cereal.messaging as messaging
 from openpilot.cereal import log, custom
 
 from opendbc.car import structs
+from opendbc.sunnypilot.car.hyundai.stock_acc import stock_like_acc_enabled
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
 from openpilot.sunnypilot import PARAMS_UPDATE_PERIOD
@@ -38,6 +39,9 @@ class ControlsExt(ModelStateBase):
     self.CP_SP = messaging.log_from_bytes(params.get("CarParamsSP", block=True), custom.CarParamsSP)
     cloudlog.info("controlsd_ext got CarParamsSP")
 
+    # fork (pal23sp): bar 4 is told to the car only where the stock-like cruise runs on it (selfdrived sets it under the same condition)
+    self.distance_bar4_allowed = bool(CP.openpilotLongitudinalControl and stock_like_acc_enabled(CP, self.CP_SP))
+
     self.sm_services_ext = ['radarState', 'selfdriveStateSP', 'longitudinalPlanSP']
     self.pm_services_ext = ['carControlSP']
 
@@ -55,6 +59,12 @@ class ControlsExt(ModelStateBase):
         self.friction_reduction = self.params.get("FrictionReduction", return_default=True)
 
       self._param_update_time = time.monotonic()
+
+  def get_distance_bars(self, sm: messaging.SubMaster) -> int:
+    """hudControl.leadDistanceBars: 4 when selfdrived has bar 4 on and the stock-like cruise runs on the car, else the personality + 1 as upstream sends it"""
+    if self.distance_bar4_allowed and sm['selfdriveStateSP'].distanceBars == 4:
+      return 4
+    return sm['selfdriveState'].personality.raw + 1
 
   def get_lat_active(self, sm: messaging.SubMaster) -> bool:
     self.lat_active = self._get_lat_active(sm)

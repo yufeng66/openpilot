@@ -1,0 +1,58 @@
+"""
+fork (pal23sp): the fourth following-distance bar of the stock-like cruise (HyundaiStockLikeAcc 1-3), as the car's own cruise has it.
+
+openpilot's LongitudinalPersonality has three values (aggressive 0, standard 1, relaxed 2) and the planner's MPC raises on any other, so the
+enum stays as it is: bar 4 is the personality "relaxed" plus a flag. The bar is bar = personality + 1 (1-3), or 4 while the flag is on.
+The flag is the param HyundaiStockLikeAccBar4. It is valid only while LongitudinalPersonality is relaxed: a personality that the driver
+chooses in the settings clears it, and a start with a personality other than relaxed clears it.
+
+The distance button cycles 4 -> 3 -> 2 -> 1 -> 4 where the stock-like cruise runs on the car (allowed), and 3 -> 2 -> 1 -> 3 everywhere else, as
+before. Where it is not allowed the flag is never on, whatever the param holds (controller 1 and every other car read bar 3 for relaxed).
+"""
+from openpilot.cereal import log
+
+PARAM = "HyundaiStockLikeAccBar4"
+RELAXED = int(log.LongitudinalPersonality.relaxed)
+N_PERSONALITIES = len(log.LongitudinalPersonality.schema.enumerants)  # 3
+
+
+class DistanceBar:
+  def __init__(self, params, allowed: bool, personality: int):
+    self.params = params
+    self.allowed = allowed
+    stored = bool(params.get_bool(PARAM))
+    self.on = bool(allowed and stored and personality == RELAXED)
+    if stored and allowed and not self.on:
+      params.put_bool(PARAM, False)  # a stored flag with another personality is stale
+
+  def bars(self, personality: int) -> int:
+    """the bar (1-4) the driver sees and the car is told"""
+    return 4 if self.on else personality + 1
+
+  def press(self, personality: int) -> int:
+    """the distance button was released: the new personality; the flag and both params are updated"""
+    if self.allowed:
+      if self.on:  # 4 -> 3
+        self.on = False
+        personality = RELAXED
+      elif personality == 0:  # 1 -> 4
+        self.on = True
+        personality = RELAXED
+      else:
+        personality -= 1
+      self.params.put_bool(PARAM, self.on)
+    else:
+      personality = (personality - 1) % N_PERSONALITIES
+      if self.params.get_bool(PARAM):  # the driver moved the bar in controller 1: a stored bar 4 is old
+        self.params.put_bool(PARAM, False)
+    return personality
+
+  def personality_changed(self, personality: int) -> None:
+    """the personality param changed (the settings page, sunnylink): bar 4 holds only for relaxed"""
+    if self.on and personality != RELAXED:
+      self.on = False
+      self.params.put_bool(PARAM, False)
+
+  def label(self, personality_name) -> str:
+    """the name of the personality for the personalityChanged alert: it says 4 bars at bar 4"""
+    return f"{personality_name} (4 bars)" if self.on else str(personality_name)

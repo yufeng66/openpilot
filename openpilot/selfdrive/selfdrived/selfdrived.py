@@ -7,6 +7,7 @@ import openpilot.cereal.messaging as messaging
 
 from openpilot.cereal import log, custom
 from opendbc.car.structs import car
+from opendbc.sunnypilot.car.hyundai.stock_acc import stock_like_acc_enabled
 from openpilot.cereal.visionipc import VisionStreamType
 from msgq.visionipc import VisionIpcClient
 
@@ -31,6 +32,7 @@ from openpilot.sunnypilot import get_sanitize_int_param
 from openpilot.sunnypilot.selfdrive.car.car_specific import CarSpecificEventsSP
 from openpilot.sunnypilot.selfdrive.car.intelligent_cruise_button_management.controller import IntelligentCruiseButtonManagement
 from openpilot.sunnypilot.selfdrive.selfdrived.button_state_tracker import ButtonStateTracker
+from openpilot.sunnypilot.selfdrive.selfdrived.distance_bar import DistanceBar
 from openpilot.sunnypilot.selfdrive.selfdrived.events import EventsSP
 
 REPLAY = "REPLAY" in os.environ
@@ -147,6 +149,9 @@ class SelfdriveD:
       max(log.LongitudinalPersonality.schema.enumerants.values()),
       self.params
     )
+    # fork (pal23sp): bar 4 of the stock-like cruise (the personality stays relaxed for the planner), where that cruise runs on the car
+    self.distance_bar = DistanceBar(self.params, bool(self.CP.openpilotLongitudinalControl and stock_like_acc_enabled(self.CP, self.CP_SP)),
+                                    self.personality)
     self.recalibrating_seen = False
     self.startup_cruise_checked = False
     self.dm_lockout_set = False
@@ -527,7 +532,7 @@ class SelfdriveD:
     # Decrement personality on distance button press
     if self.CP.openpilotLongitudinalControl:
       if any(not be.pressed and be.type == ButtonType.gapAdjustCruise for be in CS.buttonEvents):
-        self.personality = (self.personality - 1) % 3
+        self.personality = self.distance_bar.press(self.personality)  # (personality - 1) % 3, and 4 -> 3 -> 2 -> 1 -> 4 in the stock-like cruise
         self.params.put('LongitudinalPersonality', self.personality)
         self.events.add(EventName.personalityChanged)
 
@@ -587,7 +592,7 @@ class SelfdriveD:
     if self.enabled or (ET.NO_ENTRY not in (c := self.state_machine.current_alert_types) and (ET.ENABLE in c or ET.USER_DISABLE in c)):
       clear_event_types.add(ET.NO_ENTRY)
 
-    pers = LONGITUDINAL_PERSONALITY_MAP[self.personality]
+    pers = self.distance_bar.label(LONGITUDINAL_PERSONALITY_MAP[self.personality])
     callback_args = [self.CP, CS, self.sm, self.is_metric,
                      self.state_machine.soft_disable_timer, pers]
 
@@ -640,6 +645,7 @@ class SelfdriveD:
     icbm.vTarget = self.icbm.v_target
 
     self.button_state_tracker.publish(ss_sp)
+    ss_sp.distanceBars = self.distance_bar.bars(self.personality)
 
     self.pm.send('selfdriveStateSP', ss_sp_msg)
 
@@ -681,6 +687,7 @@ class SelfdriveD:
       personality = self.params.get("LongitudinalPersonality", return_default=True)
       if personality != self._personality_param:
         self.personality = self._personality_param = personality
+        self.distance_bar.personality_changed(personality)
 
       self.mads.read_params()
       time.sleep(0.1)
