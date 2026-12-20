@@ -19,6 +19,9 @@ from openpilot.sunnypilot.selfdrive.controls.lib.blinker_pause_lateral import Bl
 from openpilot.sunnypilot.selfdrive.controls.lib.latcontrol_torque_v0 import LatControlTorque as LatControlTorqueV0
 
 
+URGENCY_MAX_AGE_FRAMES = 15  # control frames (100 Hz): the age of the planner message at which its urgency is not used any more
+
+
 class ControlsExt(ModelStateBase):
   def __init__(self, CP: structs.CarParams, params: Params):
     ModelStateBase.__init__(self)
@@ -35,7 +38,7 @@ class ControlsExt(ModelStateBase):
     self.CP_SP = messaging.log_from_bytes(params.get("CarParamsSP", block=True), custom.CarParamsSP)
     cloudlog.info("controlsd_ext got CarParamsSP")
 
-    self.sm_services_ext = ['radarState', 'selfdriveStateSP']
+    self.sm_services_ext = ['radarState', 'selfdriveStateSP', 'longitudinalPlanSP']
     self.pm_services_ext = ['carControlSP']
 
   def initialize_lateral_control(self, lac, CI, dt):
@@ -110,8 +113,13 @@ class ControlsExt(ModelStateBase):
       'vTarget': icbm_src.vTarget,
     }
 
+    # controller 4's urgent braking: the planner's urgency. 0 while the planner is not alive or its message is older than URGENCY_MAX_AGE_FRAMES
+    # control frames (0.15 s, three planner periods): never a stale value
+    fresh = sm.alive['longitudinalPlanSP'] and sm.frame - sm.recv_frame['longitudinalPlanSP'] <= URGENCY_MAX_AGE_FRAMES
+    urgency = float(sm['longitudinalPlanSP'].urgency) if fresh else 0.0
+
     return custom.CarControlSP.new_message(leadOne=self._leads[0], leadTwo=self._leads[1], mads=mads,
-                                           intelligentCruiseButtonManagement=icbm)
+                                           intelligentCruiseButtonManagement=icbm, urgency=urgency)
 
   @staticmethod
   def publish_ext(CC_SP: custom.CarControlSP, sm: messaging.SubMaster, pm: messaging.PubMaster) -> None:

@@ -74,11 +74,12 @@ class SM(dict):
     self.logMonoTime[key] = 0
     return self[key]
 
-  def all_checks(self, *a):
+  def all_checks(self, *a, **k):
     return True
 
 
-def make_sm(v_ego=20.0, a_e2e=0.3, should_stop_e2e=False, force_decel=False, v_cruise_kph=100.0, plan_v=None, personality=None, a_ego=0.0):
+def make_sm(v_ego=20.0, a_e2e=0.3, should_stop_e2e=False, force_decel=False, v_cruise_kph=100.0, plan_v=None, personality=None, a_ego=0.0, plan_a=None,
+            lead=None, enabled=True):
   sm = SM()
   cs = messaging.new_message('carState').carState
   cs.vEgo, cs.aEgo, cs.vCruise, cs.vCruiseCluster = v_ego, a_ego, v_cruise_kph, v_cruise_kph
@@ -88,7 +89,7 @@ def make_sm(v_ego=20.0, a_e2e=0.3, should_stop_e2e=False, force_decel=False, v_c
   ctl.forceDecel = force_decel
   sm['controlsState'] = ctl
   sd = messaging.new_message('selfdriveState').selfdriveState
-  sd.enabled = True
+  sd.enabled = enabled
   sd.personality = log.LongitudinalPersonality.relaxed if personality is None else personality  # relaxed: no accel boost
   sm['selfdriveState'] = sd
   md = messaging.new_message('modelV2').modelV2
@@ -98,11 +99,18 @@ def make_sm(v_ego=20.0, a_e2e=0.3, should_stop_e2e=False, force_decel=False, v_c
     xyz.x = [v_ego * t for t in ModelConstants.T_IDXS] if field == 'position' else [0.0] * ModelConstants.IDX_N
     if field == 'velocity':  # the model's plan: the car's speed all along (plain cruising) unless the test gives another plan
       xyz.x = [float(v_ego)] * ModelConstants.IDX_N if plan_v is None else [float(x) for x in plan_v]
+    if field == 'acceleration' and plan_a is not None:  # the model's planned accelerations (urgent braking reads them)
+      xyz.x = [float(x) for x in plan_a]
     xyz.y = [0.0] * ModelConstants.IDX_N
     xyz.z = [0.0] * ModelConstants.IDX_N
   md.action.desiredAcceleration = a_e2e
   md.action.shouldStop = should_stop_e2e
   sm['modelV2'] = md
+  if lead is not None:  # radarState.leadOne: dict of present, dRel, vRel, vLead, aLeadK
+    rs = messaging.new_message('radarState').radarState
+    for k, v in lead.items():
+      setattr(rs.leadOne, k, v)
+    sm['radarState'] = rs
   return sm
 
 
@@ -143,6 +151,126 @@ def run(mode, n=10, prime=False, **kw):
   for _ in range(n):
     p.update(make_sm(**kw))
   return p
+
+
+def hard_plan(a=-3.5, i=10):
+  """a model plan that brakes hard from the point i on (0.98 s for i = 10)"""
+  return [0.0] * i + [a] * (ModelConstants.IDX_N - i)
+
+
+class TestUrgentBraking(unittest.TestCase):
+  """controller 4's urgent braking (stock_acc_urgency.py): the bound on the planner's request and the urgency that is published"""
+
+  def tearDown(self):
+    FakeMpc.a_mpc = 0.0
+
+  def run_hard(self, mode, n=6, tune=None, **kw):
+    with mock.patch.object(lp, 'Params') as P:
+      P.return_value.get.return_value = tune
+      p = planner(mode)
+    for _ in range(n):
+      p.update(make_sm(plan_a=hard_plan(), a_e2e=-0.4, **kw))
+    return p
+
+  def test_off_in_modes_0_1_2(self):
+    for mode in (0, 1, 2):
+      p = self.run_hard(mode)
+      self.assertIsNone(p.urgent_rule)
+      self.assertEqual(p.urgency, 0.0)
+      q = run(mode, n=6, a_e2e=-0.4)  # the same without the hard plan: the same output
+      self.assertAlmostEqual(p.output_a_target, q.output_a_target, places=9)
+
+  def test_mode_3_lowers_the_request(self):
+    p = self.run_hard(3)
+    self.assertIsNotNone(p.urgent_rule)
+    u = p.urgent_rule.u
+    self.assertAlmostEqual(u, 0.6, places=9)  # no lead: 0.6 x the plan urgency of 1
+    self.assertEqual(p.urgency, u)
+    self.assertAlmostEqual(p.urgent_rule.hard2, -3.5, places=6)
+    # the same planner with the rule off gives the request before the rule: a_pre. The rule: a_pre + u x (hard2 - a_pre)
+    q = self.run_hard(3, tune='{"urgent": false}')
+    a_pre = float(q.output_a_target)
+    self.assertGreater(a_pre, -1.0)
+    self.assertAlmostEqual(p.output_a_target, a_pre + u * (-3.5 - a_pre), delta=0.01)  # (the planner's own state follows its earlier output: not exact)
+    self.assertLess(p.output_a_target, a_pre)
+
+  def test_a_plan_that_asks_for_more_than_the_request_changes_nothing(self):
+    # within 2 s the plan accelerates (+0.9) and the hard part is later than 2 s: u is on, but the request (about +0.5) is already below hard2
+    plan_a = [0.9] * 15 + [-3.5] * 18
+    with mock.patch.object(lp, 'Params') as P:
+      P.return_value.get.return_value = None
+      q = planner(3)
+      P.return_value.get.return_value = '{"urgent": false}'
+      r = planner(3)
+    for _ in range(6):
+      q.update(make_sm(plan_a=plan_a))
+      r.update(make_sm(plan_a=plan_a))
+    self.assertGreater(q.urgency, 0.0)
+    self.assertAlmostEqual(q.urgent_rule.hard2, 0.9, places=6)
+    self.assertLess(r.output_a_target, 0.9)
+    self.assertAlmostEqual(q.output_a_target, r.output_a_target, places=9)
+
+  def test_urgency_needs_two_frames_and_goes_at_once(self):
+    with mock.patch.object(lp, 'Params') as P:
+      P.return_value.get.return_value = None
+      p = planner(3)
+    p.update(make_sm(plan_a=hard_plan(), a_e2e=-0.4))
+    self.assertEqual(p.urgency, 0.0)
+    p.update(make_sm(plan_a=hard_plan(), a_e2e=-0.4))
+    self.assertGreater(p.urgency, 0.0)
+    p.update(make_sm(a_e2e=-0.4))
+    self.assertEqual(p.urgency, 0.0)
+
+  def test_the_radar_lead_confirms_it(self):
+    steady = {'present': True, 'dRel': 30.0, 'vRel': 0.0, 'vLead': 20.0, 'aLeadK': 0.0}
+    closing = {'present': True, 'dRel': 25.0, 'vRel': -12.0, 'vLead': 8.0, 'aLeadK': -3.0}
+    self.assertAlmostEqual(self.run_hard(3, lead=steady).urgency, 0.3, places=9)
+    self.assertAlmostEqual(self.run_hard(3, lead=closing).urgency, 1.0, places=9)
+
+  def test_the_kill_switch(self):
+    for tune, on in ((None, True), ('{"net_mode": 2}', True), ('{"urgent": false}', False), ('{"net_mode": 2, "urgent": false}', False)):
+      with self.subTest(tune=tune):
+        p = self.run_hard(3, tune=tune)
+        self.assertEqual(p.urgent_rule is not None, on)
+        self.assertEqual(p.urgency > 0.0, on)
+        if not on:
+          q = run(3, n=6, a_e2e=-0.4)
+          self.assertAlmostEqual(p.output_a_target, q.output_a_target, places=9)
+
+  def test_an_unreadable_param_leaves_it_on(self):
+    with mock.patch.object(lp, 'Params', side_effect=RuntimeError("no params")):
+      p = planner(3)
+    self.assertIsNotNone(p.urgent_rule)
+
+  def test_it_is_reset_while_not_engaged(self):
+    with mock.patch.object(lp, 'Params') as P:
+      P.return_value.get.return_value = None
+      p = planner(3)
+    for _ in range(4):
+      p.update(make_sm(plan_a=hard_plan(), a_e2e=-0.4))
+    self.assertGreater(p.urgency, 0.0)
+    sm = make_sm(plan_a=hard_plan(), a_e2e=-0.4)
+    sm['controlsState'].longControlState = 'off'
+    p.update(sm)
+    self.assertEqual(p.urgency, 0.0)
+    self.assertEqual(p.urgent_rule.u, 0.0)
+    p.update(make_sm(plan_a=hard_plan(), a_e2e=-0.4))
+    self.assertEqual(p.urgency, 0.0)  # the first engaged frame again needs a second one
+
+  def test_the_urgency_is_published(self):
+    p = self.run_hard(3)
+    sent = []
+    pm = types.SimpleNamespace(send=lambda name, msg: sent.append((name, msg)))
+    sm = make_sm(plan_a=hard_plan(), a_e2e=-0.4)
+    p.publish_longitudinal_plan_sp(sm, pm)
+    name, msg = sent[-1]
+    self.assertEqual(name, 'longitudinalPlanSP')
+    self.assertAlmostEqual(msg.longitudinalPlanSP.urgency, p.urgency, places=6)
+    self.assertGreater(msg.longitudinalPlanSP.urgency, 0.0)
+    q = run(3, n=3)
+    sent.clear()
+    q.publish_longitudinal_plan_sp(make_sm(), pm)
+    self.assertEqual(sent[-1][1].longitudinalPlanSP.urgency, 0.0)
 
 
 class TestPlannerModes(unittest.TestCase):

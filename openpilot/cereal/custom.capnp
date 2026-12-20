@@ -206,6 +206,7 @@ struct LongitudinalPlanSP @0xf35cc4560bbf6ec2 {
   aTarget @5 :Float32;
   events @6 :List(OnroadEventSP.Event);
   e2eAlerts @7 :E2eAlerts;
+  urgency @8 :Float32;  # fork: controller 4's urgent braking, 0 to 1 (stock_acc_urgency.py); 0 = none (also in logs from before it existed)
 
   deprecated :group {
     dec @0 :DynamicExperimentalControlDEPRECATED;
@@ -389,6 +390,7 @@ struct CarControlSP @0xa5cd762cd951a455 {
   leadOne @2 :LeadData;
   leadTwo @3 :LeadData;
   intelligentCruiseButtonManagement @4 :IntelligentCruiseButtonManagement;
+  urgency @5 :Float32;  # fork: LongitudinalPlanSP.urgency, copied by controlsd_ext (controller 4's urgent braking); 0 = none
 
   struct Param {
     key @0 :Text;

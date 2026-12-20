@@ -4,6 +4,7 @@ import numpy as np
 import openpilot.cereal.messaging as messaging
 from opendbc.car.interfaces import ACCEL_MIN, ACCEL_MAX
 from openpilot.common.constants import CV
+from openpilot.common.params import Params
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.modeld.constants import ModelConstants
@@ -18,7 +19,9 @@ from openpilot.common.swaglog import cloudlog
 
 from openpilot.sunnypilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlannerSP
 from openpilot.sunnypilot.selfdrive.controls.lib.stock_acc_model_gate import StockAccModelGate
-from opendbc.sunnypilot.car.hyundai.stock_acc import stock_like_acc_enabled, stock_like_acc_model
+from openpilot.sunnypilot.selfdrive.controls.lib.stock_acc_urgency import StockAccUrgency, lower_request
+from opendbc.sunnypilot.car.hyundai.stock_acc import TUNE_PARAM_KEY, stock_like_acc_enabled, stock_like_acc_model
+from opendbc.sunnypilot.car.hyundai.stock_acc.params import urgent_from_tune
 
 J_CRUISE_VALS = [1.6, 1.2, 0.8, 0.6]
 J_CRUISE_BP = [0., 10.0, 25., 40.]
@@ -46,6 +49,8 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     # is open, i.e. while the model plans a slowdown (stop, red light, curve, slow traffic). The mpc still runs
     self.stock_like_acc_model = stock_like_acc_model(CP, CP_SP)
     self.model_gate = StockAccModelGate(dt) if self.stock_like_acc_model else None
+    # controller 4's urgent braking (stock_acc_urgency.py): on unless the live tune HyundaiStockAccTune says {"urgent": false} (read once, at start)
+    self.urgent_rule = StockAccUrgency() if self.stock_like_acc_model and self._urgent_on() else None
     self.mpc = LongitudinalMpc(dt=dt)
     LongitudinalPlannerSP.__init__(self, self.CP, CP_SP, self.mpc)
     self.fcw = False
@@ -61,6 +66,14 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     self.v_desired_trajectory = np.zeros(CONTROL_N)
     self.a_desired_trajectory = np.zeros(CONTROL_N)
     self.j_desired_trajectory = np.zeros(CONTROL_N)
+
+  @staticmethod
+  def _urgent_on() -> bool:
+    try:
+      return urgent_from_tune(Params().get(TUNE_PARAM_KEY))
+    except Exception:  # the car must drive: a param that cannot be read is the default (on)
+      cloudlog.exception("stock-like cruise: urgent braking switch unreadable, default on")
+      return True
 
   def update(self, sm):
     LongitudinalPlannerSP.update(self, sm)
@@ -90,6 +103,8 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
       self.curve_speed.reset()
       if self.model_gate is not None:
         self.model_gate.reset()
+      if self.urgent_rule is not None:
+        self.urgent_rule.reset()
 
     # Prevent divergence, smooth in current v_ego
     self.v_desired_filter.x = max(0.0, self.v_desired_filter.update(v_ego))
@@ -155,6 +170,15 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
         stop_candidates.append(candidate_cruise)
 
     output_a_target, self.mpc.source, _ = min(candidates, key=lambda c: c[0])
+    self.urgency = 0.0
+    if self.urgent_rule is not None and not reset_state:
+      # controller 4, urgent braking: the request (the lowest candidate, after the gate's onset) is lowered toward the model's hardest planned
+      # braking of the next 2 s by the urgency u (0 = untouched); u also goes to the car controller, which lets the request fall faster
+      lead = sm['radarState'].leadOne
+      urgency, hard2 = self.urgent_rule.update(sm['modelV2'].acceleration.x, v_ego, lead.present, lead.dRel, lead.vRel, lead.vLead,
+                                               lead.aLeadK)
+      self.urgency = urgency
+      output_a_target = lower_request(output_a_target, hard2, urgency)
     self.output_should_stop = any(should_stop for _, _, should_stop in (stop_candidates if self.stock_like_acc_model else candidates))
     self.output_a_target = np.clip(output_a_target, ACCEL_MIN, ACCEL_MAX)
 

@@ -45,6 +45,7 @@ class LongitudinalPlannerSP:
 
     self.output_v_target = 0.
     self.output_a_target = 0.
+    self.urgency = 0.  # controller 4's urgent braking (stock_acc_urgency.py), set by LongitudinalPlanner; published every frame
     self.stop_hold = StopHold()
 
   # LongitudinalPlanner assigns this every frame: a release shorter than the debounce keeps the stop
@@ -107,6 +108,7 @@ class LongitudinalPlannerSP:
     longitudinalPlanSP.longitudinalPlanSource = self.source
     longitudinalPlanSP.vTarget = float(self.output_v_target)
     longitudinalPlanSP.aTarget = float(self.output_a_target)
+    longitudinalPlanSP.urgency = float(self.urgency)
     longitudinalPlanSP.events = self.events_sp.to_msg()
 
     # Smart Cruise Control
