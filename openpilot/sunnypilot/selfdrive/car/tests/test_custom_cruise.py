@@ -34,14 +34,14 @@ class TestCustomAccIncrements(TestVCruiseHelper):
     self.v_cruise_helper.update_v_cruise(CS, enabled=True, is_metric=True)
 
   def press_button_long(self, button_type: car.CarState.ButtonEvent.Type) -> None:
-    """Simulate a long button press (50+ frames)"""
+    """Simulate a long button press (long_press_frames)"""
     CS = car.CarState(cruiseState={"available": True})
     CS.buttonEvents = [ButtonEvent(type=button_type, pressed=True)]
     self.v_cruise_helper.update_v_cruise(CS, enabled=True, is_metric=True)
 
-    # Hold for 50 frames to trigger long press
+    # Hold for the long press time (50 frames, or 100 with StockCruiseButtonTiming) to trigger a long press
     CS.buttonEvents = []
-    for _ in range(50):
+    for _ in range(self.v_cruise_helper.long_press_frames):
       self.v_cruise_helper.update_v_cruise(CS, enabled=True, is_metric=True)
 
     CS.buttonEvents = [ButtonEvent(type=button_type, pressed=False)]

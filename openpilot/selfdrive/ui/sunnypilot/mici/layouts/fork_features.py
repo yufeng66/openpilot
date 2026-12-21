@@ -14,7 +14,10 @@ class ForkFeaturesLayoutMici(NavScroller):
     self._radar_tracks = BigMultiParamToggle("radar tracks", "RadarTracks", ["off", "lead only", "full radar"])
     self._draw_radar_tracks = BigParamControl("draw radar tracks", "DrawRadarTracks")
 
+    self._stock_button_timing = BigParamControl("stock-like speed button timing", "StockCruiseButtonTiming")
+
     self._scroller.add_widgets([
+      self._stock_button_timing,
       self._radar_tracks,
       self._draw_radar_tracks,
     ])
@@ -28,5 +31,6 @@ class ForkFeaturesLayoutMici(NavScroller):
   def _update_toggles(self):
     ui_state.update_params()
     # Refresh toggles from params to mirror external changes
+    self._stock_button_timing.refresh()
     self._radar_tracks._load_value()
     self._draw_radar_tracks.refresh()

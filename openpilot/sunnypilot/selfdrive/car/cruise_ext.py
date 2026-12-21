@@ -26,6 +26,11 @@ V_CRUISE_MIN = 8
 V_CRUISE_MAX = 145
 V_CRUISE_UNSET = 255
 
+# fork (pal23sp): long press time of the speed buttons in card frames (100 Hz). The car's own cruise waits about 1 s; openpilot 0.5 s.
+# DEFAULT_LONG_PRESS_FRAMES must equal CRUISE_LONG_PRESS of selfdrive/car/cruise.py (a test checks it).
+DEFAULT_LONG_PRESS_FRAMES = 50
+STOCK_LONG_PRESS_FRAMES = 100
+
 
 def update_manual_button_timers(CS: car.CarState, button_timers: dict[car.CarState.ButtonEvent.Type, int]) -> None:
   # increment timer for buttons still pressed
@@ -52,6 +57,7 @@ class VCruiseHelperSP:
     self.custom_acc_enabled = self.params.get_bool("CustomAccIncrementsEnabled")
     self.short_increment = self.params.get("CustomAccShortPressIncrement", return_default=True)
     self.long_increment = self.params.get("CustomAccLongPressIncrement", return_default=True)
+    self.long_press_frames = self._read_long_press_frames()
 
     self.enable_button_timers = CRUISE_BUTTON_TIMER
 
@@ -69,6 +75,10 @@ class VCruiseHelperSP:
     self.custom_acc_enabled = self.params.get_bool("CustomAccIncrementsEnabled")
     self.short_increment = self.params.get("CustomAccShortPressIncrement", return_default=True)
     self.long_increment = self.params.get("CustomAccLongPressIncrement", return_default=True)
+    self.long_press_frames = self._read_long_press_frames()
+
+  def _read_long_press_frames(self) -> int:
+    return STOCK_LONG_PRESS_FRAMES if self.params.get_bool("StockCruiseButtonTiming") else DEFAULT_LONG_PRESS_FRAMES
 
   def update_v_cruise_delta(self, long_press: bool, v_cruise_delta: float) -> tuple[bool, float]:
     if not self.custom_acc_enabled:

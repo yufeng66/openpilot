@@ -82,6 +82,14 @@ class ForkFeaturesLayout(Widget):
       selected_index=self._stock_like_acc_mode(),
     )
 
+    # Cruise: how long the speed stalk is held before the 5 mph step (all cars; read by card)
+    self._stock_button_timing_toggle = toggle_item_sp(
+      param="StockCruiseButtonTiming",
+      title=lambda: tr("Stock-like speed button timing"),
+      description=lambda: tr("Holding the speed stalk waits 1 s before each 5 mph step, like the car's own cruise " +
+                             "(openpilot default: 0.5 s)."),
+    )
+
     # Steering: moved from Steering -> Customize Torque Params
     self._speed_dep_toggle = toggle_item_sp(
       param="SpeedDependentTorqueToggle",
@@ -125,8 +133,9 @@ class ForkFeaturesLayout(Widget):
     )
 
     return [
-      SectionHeader(lambda: tr("Cruise"), visible=lambda: self._stock_like_acc_available),
+      SectionHeader(lambda: tr("Cruise")),
       self._stock_like_acc_setting,
+      self._stock_button_timing_toggle,
       SectionHeader(lambda: tr("Steering")),
       SectionHint(lambda: tr("Turn on Enforce Torque Lateral Control and Self-Tune in Steering to use these settings."),
                   visible=lambda: not self._torque_learner_available()),
@@ -213,6 +222,7 @@ class ForkFeaturesLayout(Widget):
     self._scroller.show_event()
     # mirror changes made elsewhere (sunnylink, ui_state clearing a parent setting)
     self._stock_like_acc_setting.action_item.set_selected_button(self._stock_like_acc_mode())
+    self._stock_button_timing_toggle.action_item.set_state(self._params.get_bool("StockCruiseButtonTiming"))
     self._speed_dep_toggle.action_item.set_state(self._params.get_bool("SpeedDependentTorqueToggle"))
     self._moment_learner_toggle.action_item.set_state(self._params.get_bool("SpeedDependentTorqueMomentToggle"))
     self._draw_radar_tracks_toggle.action_item.set_state(self._params.get_bool("DrawRadarTracks"))
