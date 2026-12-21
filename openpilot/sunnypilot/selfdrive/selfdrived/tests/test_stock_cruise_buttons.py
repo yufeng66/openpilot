@@ -151,8 +151,16 @@ class TestStockCruiseButtons(OpenpilotTestCase):
     assert d.step((ACCEL, RELEASE))  # an engagement while held (a stray "+" release)
     d.step()
     assert not d.buttons.resume_on_release
-    assert d.step((CANCEL, RELEASE))  # stays engaged: the release neither pauses nor engages
-    assert not d.events.has(EventName.buttonCancel) and not d.events.has(EventName.buttonEnable)
+    assert not d.step((CANCEL, RELEASE))  # a release while engaged cancels (as without the flag); it does not engage
+    assert d.events.has(EventName.buttonCancel) and not d.events.has(EventName.buttonEnable)
+
+  def test_lost_press_while_engaged_release_disengages(self):
+    # selfdrived missed the carState with the press (the panda paused on it): the release disengages on its step, as without the flag
+    d = self.engaged()
+    assert d.step()
+    assert not d.step((CANCEL, RELEASE))
+    assert d.events.has(EventName.buttonCancel) and not d.events.has(EventName.buttonEnable)
+    assert not d.step()
 
   def test_s6_brake_after_resume(self):
     d = self.engaged()
