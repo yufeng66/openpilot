@@ -68,7 +68,6 @@ class ForkFeaturesLayout(Widget):
   def __init__(self):
     super().__init__()
     self._params = Params()
-    self._stock_like_acc_available = False
     items = self._initialize_items()
     self._scroller = Scroller(items, line_separator=True, spacing=0)
 
@@ -181,7 +180,6 @@ class ForkFeaturesLayout(Widget):
     if VehicleLayout.get_brand() == "hyundai":
       alpha_long_available, can_canfd_blended = hyundai_platform_flags()
       available = alpha_long_available and can_canfd_blended
-    self._stock_like_acc_available = available
 
     mode = self._stock_like_acc_mode()
     mode_desc = (tr("sunnypilot: the normal sunnypilot cruise, unchanged."),
