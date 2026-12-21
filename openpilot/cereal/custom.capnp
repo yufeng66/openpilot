@@ -72,7 +72,7 @@ struct SelfdriveStateSP @0x81c2f05a394cf4af {
   buttonsPressed @2 :UInt16;
   buttonsReleaseToggle @3 :UInt16;
   # fork (pal23sp): the following-distance bar the driver chose, 1 to 4. LongitudinalPersonality has three values only (bar 4 = relaxed
-  # for the planner's MPC); bar 4 exists in the stock-like cruise (HyundaiStockLikeAcc 1-3) alone. 0 = not set (logs from before it existed).
+  # for the planner's MPC); bar 4 exists in the stock-like cruise (HyundaiStockLikeAcc 1 or 3) alone. 0 = not set (logs from before it existed).
   distanceBars @4 :UInt8;
 
   enum AudibleAlert {

@@ -47,7 +47,7 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     # stock-like cruise (Hyundai, fork-only): the car follows the mode in the car controller, not this plan; the plan
     # still runs for the collision warning and the forced deceleration, so its state follows the real car
     self.stock_like_acc = stock_like_acc_enabled(CP, CP_SP)
-    # controller 4 (HyundaiStockLikeAcc = 3): the car controller takes the lower of controller 3's own request and this plan's output.
+    # controller 4 (HyundaiStockLikeAcc = 3): the car controller takes the lower of its own (tuned law's) request and this plan's output.
     # The output is the cruise law toward the set speed, plus the driving model's own request (no accel boost) only while the model gate
     # is open, i.e. while the model plans a slowdown (stop, red light, curve, slow traffic). The mpc still runs
     self.stock_like_acc_model = stock_like_acc_model(CP, CP_SP)

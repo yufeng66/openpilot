@@ -1,6 +1,6 @@
 """
-The planner's output in the stock-like cruise modes (HyundaiStockLikeAcc 0 / 1 / 2 / 3).
-Modes 0, 1 and 2: the lowest of the lead optimizer's, the cruise law's and the driving model's candidates (unchanged).
+The planner's output in the stock-like cruise modes (HyundaiStockLikeAcc 0 / 1 / 3; the retired 2 reads as 0).
+Modes 0 and 1: the lowest of the lead optimizer's, the cruise law's and the driving model's candidates (unchanged).
 Mode 3 (controller 4): the cruise law toward the set speed; the driving model's candidate (desired acceleration plus the curve offset,
 no accel boost) joins only while the model gate (stock_acc_model_gate.py) is open, i.e. while the model plans a slowdown. Under a forced
 slow-down (driver monitoring) the cruise law brakes in both states. The lead optimizer is a fake here (its solver needs a build), so the
@@ -135,11 +135,10 @@ def stop_plan(v, t_stop=6.0):
 def planner(mode: int, brand: str = 'hyundai') -> lp.LongitudinalPlanner:
   CP = structs.CarParams.new_message(brand=brand, openpilotLongitudinalControl=True)
   CP_SP = structs.CarParamsSP()
+  assert mode in (0, 1, 3)
   if mode >= 1:
     CP_SP.flags |= HyundaiFlagsSP.STOCK_LIKE_ACC.value
-  if mode >= 2:
-    CP_SP.flags |= HyundaiFlagsSP.STOCK_LIKE_ACC_TUNED.value
-  if mode >= 3:
+  if mode == 3:
     CP_SP.flags |= HyundaiFlagsSP.STOCK_LIKE_ACC_MODEL.value
   with mock.patch.object(lp, 'LongitudinalMpc', FakeMpc):
     return lp.LongitudinalPlanner(CP.as_reader(), CP_SP)
@@ -173,8 +172,8 @@ class TestUrgentBraking(unittest.TestCase):
       p.update(make_sm(plan_a=hard_plan(), a_e2e=-0.4, **kw))
     return p
 
-  def test_off_in_modes_0_1_2(self):
-    for mode in (0, 1, 2):
+  def test_off_in_modes_0_1(self):
+    for mode in (0, 1):
       p = self.run_hard(mode)
       self.assertIsNone(p.urgent_rule)
       self.assertEqual(p.urgency, 0.0)
@@ -307,12 +306,12 @@ class TestPlannerModes(unittest.TestCase):
     FakeMpc.a_mpc = 0.0
 
   def test_flags_of_the_planner(self):
-    self.assertEqual([(planner(m).stock_like_acc, planner(m).stock_like_acc_model) for m in range(4)],
-                     [(False, False), (True, False), (True, False), (True, True)])
+    self.assertEqual([(planner(m).stock_like_acc, planner(m).stock_like_acc_model) for m in (0, 1, 3)],
+                     [(False, False), (True, False), (True, True)])
     self.assertFalse(planner(3, brand='toyota').stock_like_acc_model)  # the same bit means something else for another brand
 
-  def test_modes_0_1_2_take_the_lowest_candidate(self):
-    for mode in (0, 1, 2):
+  def test_modes_0_1_take_the_lowest_candidate(self):
+    for mode in (0, 1):
       with self.subTest(mode=mode):
         FakeMpc.a_mpc = -2.0  # the lead optimizer brakes: it is the lowest
         p = run(mode, a_e2e=0.3)
@@ -327,12 +326,12 @@ class TestPlannerModes(unittest.TestCase):
         self.assertEqual(p.mpc.source, Source.cruise)
         self.assertAlmostEqual(p.output_a_target, p.a_cruise, places=6)
 
-  def test_modes_0_1_2_are_the_same_output(self):
+  def test_modes_0_1_are_the_same_output(self):
     for a_mpc, a_e2e, stop, force in ((-2.0, 0.3, False, False), (1.0, -0.4, False, False), (1.0, 0.8, False, True), (0.5, 0.5, True, False)):
       with self.subTest(a_mpc=a_mpc, a_e2e=a_e2e):
         FakeMpc.a_mpc = a_mpc
         outs = []
-        for mode in (0, 1, 2):
+        for mode in (0, 1):
           p = run(mode, a_e2e=a_e2e, should_stop_e2e=stop, force_decel=force, v_ego=0.1 if stop else 20.0)
           outs.append((p.output_a_target, p.output_should_stop, p.mpc.source))
         for other in outs[1:]:  # (the fake optimizer's plan starts from the state it is given: float noise only)
@@ -385,8 +384,8 @@ class TestPlannerModes(unittest.TestCase):
           for _ in range(60):
             p.update(make_sm(a_e2e=0.5, plan_v=flat_plan(26.0), v_cruise_kph=72.0, personality=personality))
         self.assertAlmostEqual(p.output_a_target, p.a_cruise, places=6)
-    # modes 0, 1 and 2 still run it
-    for mode in (0, 1, 2):
+    # modes 0 and 1 still run it
+    for mode in (0, 1):
       p = planner(mode)
       with mock.patch.object(p.accel_boost, 'update', return_value=0.5) as boost:
         p.update(make_sm(a_e2e=0.3, personality=log.LongitudinalPersonality.standard))
@@ -522,11 +521,11 @@ class TestPlannerModes(unittest.TestCase):
     self.assertAlmostEqual(float(p.a_desired_trajectory[0]), -2.0, places=6)  # the published trajectory is the optimizer's
     self.assertTrue(np.all(p.v_desired_trajectory == p.v_desired_trajectory))
 
-  def test_modes_0_1_2_output_is_the_lowest_candidate_on_random_steps(self):
+  def test_modes_0_1_output_is_the_lowest_candidate_on_random_steps(self):
     # a reference built from the pieces: the lead optimizer's, the cruise law's and the boosted model's candidate, each in the planner's own
-    # state; many random steps, all three modes the same, the boost applied (standard / aggressive) and no gate involved
+    # state; many random steps, both modes the same, the boost applied (standard / aggressive) and no gate involved
     rng = np.random.default_rng(7)
-    planners = [planner(m) for m in (0, 1, 2)]
+    planners = [planner(m) for m in (0, 1)]
     boost = lp.AccelBoost()
     curve = lp.CurveSpeed(0.05)
     stop_hold = StopHold()  # the planner debounces the release of shouldStop by two frames
@@ -554,7 +553,6 @@ class TestPlannerModes(unittest.TestCase):
         self.assertAlmostEqual(o[0], expected, places=5, msg=f'step {step}')
         self.assertEqual(o[1], expected_stop, msg=f'step {step}')
       self.assertEqual(outs[0][2], outs[1][2])
-      self.assertEqual(outs[0][2], outs[2][2])
 
   def test_publish_in_mode_3(self):
     FakeMpc.a_mpc = -2.0

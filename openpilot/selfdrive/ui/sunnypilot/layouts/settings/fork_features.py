@@ -23,6 +23,7 @@ HEADER_HEIGHT = 100
 HEADER_FONT_SIZE = 42
 HINT_HEIGHT = 80
 HINT_FONT_SIZE = 36
+STOCK_LIKE_ACC_MODES = (0, 1, 3)  # HyundaiStockLikeAcc value of each button of the cruise controller selector (2 is retired)
 
 
 class SectionHeader(Widget):
@@ -72,11 +73,12 @@ class ForkFeaturesLayout(Widget):
     self._scroller = Scroller(items, line_separator=True, spacing=0)
 
   def _initialize_items(self):
-    # Cruise: moved from Vehicle (Hyundai). HyundaiStockLikeAcc: 0 openpilot, 1 stock copy, 2 tuned, 3 tuned + model (a stored bool "1" is the copy)
+    # Cruise: moved from Vehicle (Hyundai). HyundaiStockLikeAcc: 0 openpilot, 1 stock copy, 3 tuned + model (controller 4); buttons 0 / 1 / 2 write
+    # 0 / 1 / 3 (STOCK_LIKE_ACC_MODES). A stored bool "1" is the copy; the retired 2 and any other value show as openpilot (what the car does)
     self._stock_like_acc_setting = multiple_button_item_sp(
       lambda: tr("Cruise Controller (Test)"),
       "",
-      buttons=[lambda: tr("openpilot"), lambda: tr("Stock Copy"), lambda: tr("Tuned"), lambda: tr("Tuned+Model")],
+      buttons=[lambda: tr("openpilot"), lambda: tr("Stock Copy"), lambda: tr("Tuned+Model")],
       button_width=320,
       callback=self._set_stock_like_acc,
       selected_index=self._stock_like_acc_mode(),
@@ -165,12 +167,12 @@ class ForkFeaturesLayout(Widget):
     return ui_state.params.get_bool("EnforceTorqueControl") and ui_state.params.get_bool("LiveTorqueParamsToggle")
 
   def _stock_like_acc_mode(self) -> int:
-    # the same reading as the car: 1, 2 and 3 are modes, anything else is openpilot's own cruise
+    # the button of the stored mode, with the same reading as the car: 1 and 3 are modes, anything else is openpilot's own cruise
     mode = int(self._params.get("HyundaiStockLikeAcc", return_default=True) or 0)
-    return mode if mode in (1, 2, 3) else 0
+    return STOCK_LIKE_ACC_MODES.index(mode) if mode in STOCK_LIKE_ACC_MODES else 0
 
   def _set_stock_like_acc(self, button_index: int):
-    self._params.put("HyundaiStockLikeAcc", button_index, block=True)
+    self._params.put("HyundaiStockLikeAcc", STOCK_LIKE_ACC_MODES[button_index], block=True)
 
   def _update_stock_like_acc(self):
     # shown only on a Hyundai CAN/CAN-FD blended car with alpha longitudinal available (as it was in Vehicle)
@@ -183,10 +185,10 @@ class ForkFeaturesLayout(Widget):
     mode = self._stock_like_acc_mode()
     mode_desc = (tr("openpilot: the normal sunnypilot cruise."),
                  tr("Stock Copy: the cruise is a copy of the car's own adaptive cruise (frozen)."),
-                 tr("Tuned: the copy with this fork's tuning (for example the following distances)."),
-                 tr("Tuned+Model: the Tuned cruise drives to your set speed. The driving model counts only when it plans to slow down " +
+                 tr("Tuned+Model: the copy with this fork's tuning (for example the following distances) drives to your set speed. " +
+                    "The driving model counts only when it plans to slow down " +
                     "(stops, red lights, curves, slow traffic ahead); when it merely prefers a lower speed, it is ignored."))[mode]
-    stock_like_desc = tr("Test feature. The Stock Copy and Tuned cruise drive like the car's own adaptive cruise: they use only the front " +
+    stock_like_desc = tr("Test feature. The Stock Copy and Tuned+Model cruise drive like the car's own adaptive cruise: they use only the front " +
                          "radar and the cameras, not the sunnypilot driving model's choice of speed (Tuned+Model adds its slowdowns). The Stock " +
                          "Copy, like the car's own cruise, does not brake for standing cars at highway speed. Need sunnypilot " +
                          "Longitudinal Control (Alpha) and Radar Tracks set to full radar; without the radar's track messages the car " +

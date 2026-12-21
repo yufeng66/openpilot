@@ -70,7 +70,7 @@ class TestWiring(unittest.TestCase):
     FakeMpc.a_mpc = 0.0
 
   def test_only_controller_4_has_the_module(self):
-    for mode in (0, 1, 2):
+    for mode in (0, 1):
       p = make(mode)
       self.assertIsNone(p.stop_rule, mode)
       q = make(mode)
@@ -81,9 +81,9 @@ class TestWiring(unittest.TestCase):
       self.assertEqual(p.stop_target_accel, 0.0)
     self.assertIsNotNone(make(3).stop_rule)
 
-  def test_modes_0_1_2_do_not_change_with_the_tune(self):
-    # the same stop plan with the tune on and with the module absent: modes 0 to 2 give one output
-    for mode in (0, 1, 2):
+  def test_modes_0_1_do_not_change_with_the_tune(self):
+    # the same stop plan with the tune on and with the module absent: modes 0 and 1 give one output
+    for mode in (0, 1):
       a = make(mode, '{"stop_target": true}')
       b = make(mode, '{"stop_target": false, "early_brake": false}')
       for _ in range(60):

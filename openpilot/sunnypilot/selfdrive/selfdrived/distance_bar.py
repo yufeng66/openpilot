@@ -1,5 +1,5 @@
 """
-fork (pal23sp): the fourth following-distance bar of the stock-like cruise (HyundaiStockLikeAcc 1-3), as the car's own cruise has it.
+fork (pal23sp): the fourth following-distance bar of the stock-like cruise (HyundaiStockLikeAcc 1 or 3), as the car's own cruise has it.
 
 openpilot's LongitudinalPersonality has three values (aggressive 0, standard 1, relaxed 2) and the planner's MPC raises on any other, so the
 enum stays as it is: bar 4 is the personality "relaxed" plus a flag. The bar is bar = personality + 1 (1-3), or 4 while the flag is on.

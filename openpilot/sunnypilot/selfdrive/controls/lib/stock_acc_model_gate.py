@@ -1,7 +1,7 @@
 """
 Controller 4 (HyundaiStockLikeAcc = 3): the gate that decides when the driving model's request counts.
 
-The Tuned cruise (controller 3) drives to the set speed. The driving model's request may only slow the car when the model plans a
+The tuned cruise law of controller 4 drives to the set speed. The driving model's request may only slow the car when the model plans a
 slowdown for something: a stop (a stop sign, a red light, a queue), a curve, or slow traffic ahead. When the model merely prefers a speed
 below the set speed, the gate stays closed and the car drives to the set speed.
 
@@ -18,17 +18,17 @@ GO_A; below STOP_KEEP_V only once the car no longer brakes, its own acceleration
 turn positive while the car still brakes to the stop). The drop below the car's speed can never exceed the car's own speed, so at low
 speed the margins above cannot hold the gate until the model's shouldStop (v < 0.3) arrives. When only a stop keeps it open (the plan or
 shouldStop, no deep drop and no curve), the gate closes
-STOP_HOLD_S after the model lets go of the stop: the car must not wait for the model's slow restart when the Tuned cruise wants to go (a lead
+STOP_HOLD_S after the model lets go of the stop: the car must not wait for the model's slow restart when the tuned cruise wants to go (a lead
 drives off). A short dropout of shouldStop while the plan still shows the stop does not close the gate.
 
 When the gate opens on a deep plan or a curve, the model's request does not cut an ongoing acceleration at once: onset() starts it at the
 planner's own request (the cruise law's, at most ONSET_START_MAX) and lets it fall to the model's request at ONSET_JERK, faster the deeper
 the request (plus ONSET_JERK_DEEP per m/s^2 below -ONSET_DEEP_FROM, so there is no cliff). It is a transition only: once the ramp has met the
 model's request, the model's request is followed directly. The stop triggers have no onset. The planner cannot see the request that
-controller 3 sends (it differs from the car's own acceleration by up to 1 m/s^2), so the ramp starts high and the car controller's
-lower-of-two rule hides it until it falls below controller 3's own request. Closing is unchanged.
+the car controller's tuned law sends (it differs from the car's own acceleration by up to 1 m/s^2), so the ramp starts high and the car
+controller's lower-of-two rule hides it until it falls below the tuned law's own request. Closing is unchanged.
 
-Known behaviour: GO_A (+0.1 m/s^2, the gate lets go of a stop) is above controller 3's own restart request (RESTART_A 0.05). While the gate is
+Known behaviour: GO_A (+0.1 m/s^2, the gate lets go of a stop) is above the tuned law's own restart request (RESTART_A 0.05). While the gate is
 open at standstill the request is therefore 0.05 to 0.1, so a gentle creep that the model asks for is possible.
 
 Constants were chosen on 12-18/12-19 drives (study of 2026-12-19, see the commit message): no live tune, no capnp field.

@@ -1,5 +1,5 @@
 """
-Bar 4 of the stock-like cruise (HyundaiStockLikeAcc 1-3), selfdrived's side: the distance button cycles 4 -> 3 -> 2 -> 1 -> 4 where that cruise runs on
+Bar 4 of the stock-like cruise (HyundaiStockLikeAcc 1 or 3), selfdrived's side: the distance button cycles 4 -> 3 -> 2 -> 1 -> 4 where that cruise runs on
 the car and 3 -> 2 -> 1 -> 3 everywhere else; LongitudinalPersonality keeps its three values (bar 4 = relaxed); the bar is published as
 selfdriveStateSP.distanceBars and kept in the param HyundaiStockLikeAccBar4.
 """
