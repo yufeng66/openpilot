@@ -73,12 +73,13 @@ class ForkFeaturesLayout(Widget):
     self._scroller = Scroller(items, line_separator=True, spacing=0)
 
   def _initialize_items(self):
-    # Cruise: moved from Vehicle (Hyundai). HyundaiStockLikeAcc: 0 openpilot, 1 stock copy, 3 tuned + model (controller 4); buttons 0 / 1 / 2 write
-    # 0 / 1 / 3 (STOCK_LIKE_ACC_MODES). A stored bool "1" is the copy; the retired 2 and any other value show as openpilot (what the car does)
+    # Cruise: moved from Vehicle (Hyundai). HyundaiStockLikeAcc: 0 = sunnypilot, 1 = Stock Copy, 3 = Stock+Model (internally still "controller 4");
+    # buttons 0 / 1 / 2 write 0 / 1 / 3 (STOCK_LIKE_ACC_MODES). A stored bool "1" is the copy; the retired 2 and any other value
+    # show as sunnypilot (what the car does)
     self._stock_like_acc_setting = multiple_button_item_sp(
       lambda: tr("Cruise Controller (Test)"),
       "",
-      buttons=[lambda: tr("openpilot"), lambda: tr("Stock Copy"), lambda: tr("Tuned+Model")],
+      buttons=[lambda: tr("sunnypilot"), lambda: tr("Stock Copy"), lambda: tr("Stock+Model")],
       button_width=320,
       callback=self._set_stock_like_acc,
       selected_index=self._stock_like_acc_mode(),
@@ -183,16 +184,17 @@ class ForkFeaturesLayout(Widget):
     self._stock_like_acc_available = available
 
     mode = self._stock_like_acc_mode()
-    mode_desc = (tr("openpilot: the normal sunnypilot cruise."),
-                 tr("Stock Copy: the cruise is a copy of the car's own adaptive cruise (frozen)."),
-                 tr("Tuned+Model: the copy with this fork's tuning (for example the following distances) drives to your set speed. " +
-                    "The driving model counts only when it plans to slow down " +
-                    "(stops, red lights, curves, slow traffic ahead); when it merely prefers a lower speed, it is ignored."))[mode]
-    stock_like_desc = tr("Test feature. The Stock Copy and Tuned+Model cruise drive like the car's own adaptive cruise: they use only the front " +
-                         "radar and the cameras, not the sunnypilot driving model's choice of speed (Tuned+Model adds its slowdowns). The Stock " +
-                         "Copy, like the car's own cruise, does not brake for standing cars at highway speed. Need sunnypilot " +
-                         "Longitudinal Control (Alpha) and Radar Tracks set to full radar; without the radar's track messages the car " +
-                         "stays on the normal cruise. Applies at the next drive.") + " " + mode_desc
+    mode_desc = (tr("sunnypilot: the normal sunnypilot cruise, unchanged."),
+                 tr("Stock Copy: an exact copy of the car's own adaptive cruise. It uses the front radar and the car's camera, not the " +
+                    "driving model. Like the car's own cruise, it does not brake safely for standing cars at highway speed: it brakes " +
+                    "very late, or not at all."),
+                 tr("Stock+Model: the car's adaptive cruise with this fork's tuning (gentler acceleration, earlier and softer braking, " +
+                    "other following distances). It drives to your set speed and also follows cars that the cameras see. It slows down " +
+                    "when the driving model plans to slow down (stops, red lights, curves, slow traffic ahead). A lower speed that the " +
+                    "model merely prefers is ignored."))[mode]
+    stock_like_desc = mode_desc + " " + tr("Test feature. Stock Copy and Stock+Model need sunnypilot Longitudinal Control (Alpha) and " +
+                                           "Radar Tracks set to full radar. Without the radar's track messages the car stays on the " +
+                                           "sunnypilot cruise. A change applies at the next drive.")
     long_enabled = ui_state.has_longitudinal_control
     full_radar = int(ui_state.params.get("RadarTracks", return_default=True) or 0) == 2
     disabled = not ui_state.is_offroad() or not long_enabled or not full_radar

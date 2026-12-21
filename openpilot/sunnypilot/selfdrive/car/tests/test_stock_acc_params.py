@@ -1,4 +1,4 @@
-"""The car process hands the live tuning (HyundaiStockAccTune) to the tuned controller only: value 3 (Tuned+Model, controller 4). The retired
+"""The car process hands the live tuning (HyundaiStockAccTune) to the tuned controller only: value 3 (Stock+Model, controller 4). The retired
 value 2 gets nothing (the car reads it as 0)."""
 import unittest
 
