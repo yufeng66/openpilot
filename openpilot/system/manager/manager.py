@@ -20,6 +20,7 @@ from openpilot.common.swaglog import cloudlog, add_file_handler
 from openpilot.common.version import get_build_metadata
 from openpilot.common.hardware.hw import Paths
 
+from openpilot.sunnypilot.system.car_params_guard import remove_unreadable_car_params
 from openpilot.sunnypilot.system.params_migration import run_migration
 
 
@@ -48,6 +49,9 @@ def manager_init() -> None:
 
   if params.get_bool("RecordFrontLock"):
     params.put_bool("RecordFront", True, block=True)
+
+  # fork (pal23sp): before any process reads them (pandad, ui, the learners)
+  remove_unreadable_car_params(params)
 
   if not PC:
     run_migration(params)
