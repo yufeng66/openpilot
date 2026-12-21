@@ -420,5 +420,175 @@ class TestModelGate(unittest.TestCase):
     self.assertTrue(run(gate, 10, 20.0, md.velocity.x)[-1])
 
 
+def cd_plan(v, drop):
+  """the model plans `drop` m/s less from 1 s on (a curve ahead: too shallow for the deep trigger)"""
+  return [v] * G.PLAN_FROM_IDX + [v - drop] * (len(T) - G.PLAN_FROM_IDX)
+
+
+def cd_run(gate, n, v, drop, pred, stop=False, a_model=-1.0, a_start=None, plan=None):
+  out = []
+  for _ in range(n):
+    on = gate.update(v, cd_plan(v, drop) if plan is None else plan, stop, 0.0, a_model, 0.0, pred)
+    out.append(on if a_start is None else gate.onset(a_model, a_start))
+  return out
+
+
+class TestCurveDrop(unittest.TestCase):
+  """the third trigger 'curve drop': a drop of more than max(1.0, 0.08 v) AND a predicted lateral acceleration of 2.2 m/s^2 or more"""
+
+  def test_opens_only_when_both_hold_for_open_s(self):
+    gate = StockAccModelGate()
+    out = cd_run(gate, 10, 20.0, 2.0, 2.3)  # margin max(1.0, 1.6) = 1.6
+    self.assertEqual(out.index(True), gate.open_n - 1)
+    self.assertEqual(gate.trigger, 'curve drop')
+    for drop, pred in ((1.5, 3.0), (2.0, 2.1), (0.0, 2.8), (6.0, 0.0)):  # one sign alone (a drop of 6 is below deep's 7 at 20 m/s)
+      with self.subTest(drop=drop, pred=pred):
+        self.assertFalse(any(cd_run(StockAccModelGate(), 100, 20.0, drop, pred)))
+    gate = StockAccModelGate()  # the least drop is 1.0 m/s at low speed
+    self.assertFalse(any(cd_run(gate, 20, 8.0, 0.95, 2.5)))
+    self.assertTrue(cd_run(gate, 20, 8.0, 1.05, 2.5)[-1])
+    gate = StockAccModelGate()  # a frame without both signs restarts the count
+    for k in range(100):
+      self.assertFalse(gate.update(20.0, cd_plan(20.0, 2.0), False, 0.0, -1.0, 0.0, 2.3 if k % gate.open_n else 1.0))
+
+  def test_other_triggers_count_through_an_early_opening(self):
+    # frames 1-2: curve drop only (drop 1.8 at 20 m/s); from frame 3 on a deep drop (8). The gate without curve drop opens as 'deep' open_n
+    # frames after frame 2. The early gate must hand over to the deep trigger at that same frame, not up to open_n - 1 frames later
+    def run(curve_drop):
+      gate = StockAccModelGate(curve_drop=curve_drop)
+      rows = []
+      for f in range(1, 14):
+        gate.update(20.0, cd_plan(20.0, 1.8 if f <= 2 else 8.0), False, 0.0, -2.0, 0.0, 2.5)
+        gate.onset(-2.0, 0.5)
+        rows.append((gate.on, gate._early))
+      return rows
+    off, on = run(False), run(True)
+    opens_off = [r[0] for r in off].index(True)
+    self.assertLess([r[0] for r in on].index(True), opens_off)  # the curve drop opened it earlier
+    self.assertTrue(on[opens_off - 1][1])
+    self.assertFalse(on[opens_off][1])
+
+  def test_keep_and_close(self):
+    gate = StockAccModelGate()
+    cd_run(gate, 10, 20.0, 2.0, 2.3)
+    self.assertTrue(gate.on)
+    self.assertTrue(all(cd_run(gate, 200, 20.0, 1.25, 1.95)))  # keep: drop > 0.75 * 1.6 = 1.2 and pred >= 2.2 - 0.3
+    out = cd_run(gate, gate.hold_n + 2, 20.0, 1.15, 2.5)  # the drop is below the keep margin: closes HOLD_S later
+    self.assertTrue(out[gate.hold_n - 1])
+    self.assertFalse(out[-1])
+    gate = StockAccModelGate()
+    cd_run(gate, 10, 20.0, 2.0, 2.3)
+    out = cd_run(gate, gate.hold_n + 2, 20.0, 2.0, 1.85)  # the curve is below the keep level
+    self.assertFalse(out[-1])
+
+  def test_the_switch_off_never_opens_it_and_the_thresholds_are_set(self):
+    self.assertFalse(any(cd_run(StockAccModelGate(curve_drop=False), 200, 20.0, 5.0, 2.7)))
+    gate = StockAccModelGate(curve_drop_frac=0.2, curve_drop_lat=1.5)
+    self.assertFalse(any(cd_run(gate, 50, 20.0, 3.9, 2.7)))  # margin 4.0
+    self.assertFalse(any(cd_run(gate, 50, 20.0, 4.1, 1.45)))
+    self.assertTrue(cd_run(gate, 10, 20.0, 4.1, 1.5)[-1])
+
+  def test_the_onset_ramp_applies(self):
+    gate = StockAccModelGate()
+    out = cd_run(gate, gate.open_n + 3, 20.0, 2.0, 2.3, a_model=-1.0, a_start=0.5)
+    self.assertAlmostEqual(out[gate.open_n - 1], 0.5)  # starts at the planner's own request
+    self.assertLess(out[-1], 0.5)
+    self.assertGreater(out[-1], -1.0)
+
+  def test_a_stop_during_the_onset_is_not_held_back(self):
+    # the gate is open on a curve drop and its ramp runs: a trigger that would have opened the closed gate (without curve drop) gets its own onset
+    # at that frame. shouldStop: none (at once)
+    gate = StockAccModelGate()
+    cd_run(gate, gate.open_n + 1, 20.0, 2.0, 2.3, a_model=-1.0, a_start=1.0)
+    self.assertFalse(gate._onset_done)
+    out = cd_run(gate, 1, 20.0, 2.0, 2.3, stop=True, a_model=-1.0, a_start=1.0)
+    self.assertEqual(out, [-1.0])
+    self.assertEqual(gate.trigger, 'stop')
+    # a stop plan (plan stop): none, after OPEN_S as for the closed gate
+    gate = StockAccModelGate()
+    v = 2.0  # at 2 m/s the margin is the least drop 1.0, and a plan to 0 is no deep drop (it needs more than 2.0)
+    cd_run(gate, gate.open_n + 1, v, 1.2, 2.3, a_model=-0.8, a_start=1.0)
+    self.assertFalse(gate._onset_done)
+    ramp = cd_run(gate, gate.open_n, v, 0.0, 2.3, a_model=-0.8, a_start=1.0, plan=flat_plan(0.0))
+    self.assertEqual(gate.trigger, 'plan stop')
+    self.assertGreater(ramp[-2], -0.8)
+    self.assertEqual(ramp[-1], -0.8)
+    # a deep plan: the ramp is capped at the start of deep's own fresh ramp (here the planner's request has fallen to -0.2)
+    gate = StockAccModelGate()
+    cd_run(gate, gate.open_n + 1, 20.0, 2.0, 2.3, a_model=-1.0, a_start=1.5)
+    before = cd_run(gate, gate.open_n - 1, 20.0, 8.0, 2.3, a_model=-1.0, a_start=-0.2)[-1]
+    self.assertGreater(before, -0.2)
+    self.assertEqual(cd_run(gate, 1, 20.0, 8.0, 2.3, a_model=-1.0, a_start=-0.2), [-0.2])
+    self.assertEqual(gate.trigger, 'deep')
+
+  def test_never_later_or_weaker_than_without_it(self):
+    # random sequences of plans, stops, curves and requests: wherever the gate without curve drop is open, the gate with it is open too and its
+    # request (after the onset) is never higher
+    rng = np.random.default_rng(7)
+    for case in range(60):
+      new, old = StockAccModelGate(), StockAccModelGate(curve_drop=False)
+      v, a_start, kind = 15.0, 1.0, 'flat'
+      for _ in range(400):
+        if rng.random() < 0.05:
+          kind = str(rng.choice(['flat', 'cd', 'deep', 'stopplan', 'stop']))
+        v = float(np.clip(v + rng.normal(0, 0.2), 0.0, 30.0))
+        a_start = float(np.clip(a_start + rng.normal(0, 0.1), -1.5, 2.0))
+        a_model = float(rng.uniform(-2.0, 0.3))
+        pred = float(rng.uniform(1.5, 3.0))
+        plan = {'flat': flat_plan(v), 'cd': cd_plan(v, 0.15 * v + 1.0), 'deep': stop_plan(v), 'stopplan': flat_plan(0.0),
+                'stop': flat_plan(0.0)}[kind]
+        stop = kind == 'stop'
+        on_new = new.update(v, plan, stop, 0.0, a_model, 0.0, pred)
+        on_old = old.update(v, plan, stop, 0.0, a_model, 0.0, pred)
+        a_new, a_old = new.onset(a_model, a_start), old.onset(a_model, a_start)
+        if on_old:
+          self.assertTrue(on_new, case)
+          self.assertLessEqual(a_new, a_old + 1e-9, case)
+
+  def test_the_switch_off_is_the_gate_as_it_was(self):
+    # with the switch off, pred_lat changes nothing, frame for frame
+    rng = np.random.default_rng(3)
+    a, b = StockAccModelGate(curve_drop=False), StockAccModelGate(curve_drop=False)
+    for _ in range(2000):
+      v = float(rng.uniform(0, 30))
+      plan = [stop_plan(v), flat_plan(v), cd_plan(v, 3.0), flat_plan(0.0)][int(rng.integers(4))]
+      stop, a_model, curve = bool(rng.random() < 0.02), float(rng.uniform(-2, 0.5)), float(rng.choice([0.0, -0.1]))
+      self.assertEqual(a.update(v, plan, stop, curve, a_model, 0.0, float(rng.uniform(0, 4))), b.update(v, plan, stop, curve, a_model, 0.0))
+      self.assertEqual(a.onset(a_model, 1.0), b.onset(a_model, 1.0))
+      self.assertEqual(a.trigger, b.trigger)
+
+  def test_the_edge_log_names_it_with_pred_lat(self):
+    gate = StockAccModelGate()
+    with mock.patch.object(G.cloudlog, 'info') as info:
+      cd_run(gate, 10, 20.0, 2.0, 2.345)
+    msg = info.call_args[0][0]
+    self.assertEqual(msg['trigger'], 'curve drop')
+    self.assertEqual(msg['pred_lat'], 2.35)
+    self.assertIn('curve_offset', msg)
+    self.assertIn('plan_min', msg)
+
+  def test_pred_lat_is_curve_speeds_value(self):
+    # CurveSpeed slows for a curve exactly when its per-point value reaches MAX_LAT_ACCEL: pred_lat_accel is the largest of those values
+    from openpilot.cereal import messaging
+    from openpilot.selfdrive.controls.lib import curve_speed as CS
+    self.assertEqual(G.LOOKAHEAD_S, CS.LOOKAHEAD_TIME)
+    rng = np.random.default_rng(11)
+    for _ in range(50):
+      md = messaging.new_message('modelV2').modelV2
+      md.position.t = T.tolist()
+      md.velocity.x = rng.uniform(0, 30, len(T)).tolist()
+      md.orientationRate.z = rng.normal(0, 0.1, len(T)).tolist()
+      roll = float(rng.normal(0, 0.03))
+      pred = G.pred_lat_accel(md, roll)
+      self.assertGreater(pred, 0.0)
+      for limit, slows in ((pred - 1e-6, True), (pred + 1e-6, False)):
+        with mock.patch.object(CS, 'MAX_LAT_ACCEL', limit):
+          self.assertEqual(CS.CurveSpeed(0.05).update(md, roll) < 0.0, slows)
+    md = messaging.new_message('modelV2').modelV2
+    self.assertEqual(G.pred_lat_accel(md, 0.1), 0.0)  # no points
+    md.position.t, md.velocity.x, md.orientationRate.z = [0.0, 7.0], [20.0, 20.0], [0.05, 0.5]
+    self.assertAlmostEqual(G.pred_lat_accel(md, 0.0), 1.0, places=5)  # the point at 7 s is past the look-ahead
+
+
 if __name__ == "__main__":
   unittest.main()

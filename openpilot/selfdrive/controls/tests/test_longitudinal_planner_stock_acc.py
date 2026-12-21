@@ -568,5 +568,73 @@ class TestPlannerModes(unittest.TestCase):
     self.assertEqual(plan.longitudinalPlanSource, Source.cruise)
 
 
+class TestCurveDrop(unittest.TestCase):
+  """controller 4's model gate, trigger 'curve drop': the planner hands it the lateral acceleration that the model's path predicts, and reads the
+  switch and the two thresholds from the live tune at its start"""
+
+  def planner(self, tune=None, mode=3, **patch):
+    with mock.patch.object(lp, 'Params', **patch) as P:
+      P.return_value.get.return_value = tune
+      return planner(mode)
+
+  @staticmethod
+  def curve_sm(yaw_rate=0.12, v=20.0, drop=3.0):
+    """a curve ahead: the model plans `drop` m/s less from 1 s on (too shallow for deep) on a path with yaw_rate (v * 0.12 = 2.4 m/s^2)"""
+    sm = make_sm(v_ego=v, a_e2e=-0.6, plan_v=[v] * 10 + [v - drop] * (ModelConstants.IDX_N - 10))
+    sm['modelV2'].orientationRate.z = [yaw_rate] * ModelConstants.IDX_N
+    return sm
+
+  def test_it_opens_the_gate_on_a_curve_ahead(self):
+    p = self.planner()
+    self.assertEqual((p.model_gate.curve_drop, p.model_gate.curve_drop_frac, p.model_gate.curve_drop_lat), (True, 0.08, 2.2))
+    for _ in range(p.model_gate.open_n):
+      p.update(self.curve_sm())
+    self.assertTrue(p.model_gate.on)
+    self.assertEqual(p.model_gate.trigger, 'curve drop')
+    q = self.planner()  # the same plan on a straight path: closed
+    for _ in range(20):
+      q.update(self.curve_sm(yaw_rate=0.0))
+    self.assertFalse(q.model_gate.on)
+
+  def test_the_roll_counts_as_in_curve_speed(self):
+    # a straight path on a road that leans: |0 - g * roll| = 9.81 * 0.25 = 2.45
+    p = self.planner()
+    for _ in range(p.model_gate.open_n):
+      sm = self.curve_sm(yaw_rate=0.0)
+      sm['vehicleParameters'].roll = 0.25
+      p.update(sm)
+    self.assertTrue(p.model_gate.on)
+
+  def test_the_kill_switch_gives_the_planner_as_it_was(self):
+    p = self.planner('{"curve_drop": false}')
+    q = self.planner('{"curve_drop": false}')
+    for k in range(60):
+      p.update(self.curve_sm())
+      q.update(self.curve_sm(yaw_rate=0.0))  # the curve changes nothing: the output frame for frame
+      self.assertFalse(p.model_gate.on)
+      self.assertEqual(p.output_a_target, q.output_a_target, k)
+      self.assertEqual(p.output_should_stop, q.output_should_stop)
+    self.assertIsNotNone(self.planner('{"stop_target": false}').model_gate.curve_drop)
+
+  def test_the_thresholds_come_from_the_tune_and_are_clamped(self):
+    p = self.planner('{"curve_drop_frac": 0.2, "curve_drop_lat": 2.5}')
+    self.assertEqual((p.model_gate.curve_drop_frac, p.model_gate.curve_drop_lat), (0.2, 2.5))
+    for _ in range(20):
+      p.update(self.curve_sm())  # 2.4 < 2.5 and a drop of 3 < 0.2 * 20
+    self.assertFalse(p.model_gate.on)
+    with mock.patch.object(lp.cloudlog, 'error') as err:
+      p = self.planner('{"curve_drop_frac": 0.9, "curve_drop_lat": "x"}')
+    self.assertEqual(err.call_count, 1)  # one line for both
+    self.assertEqual((p.model_gate.curve_drop, p.model_gate.curve_drop_frac, p.model_gate.curve_drop_lat), (True, 0.35, 2.2))
+
+  def test_an_unreadable_param_gives_the_defaults(self):
+    p = self.planner(side_effect=RuntimeError("no params"))
+    self.assertEqual((p.model_gate.curve_drop, p.model_gate.curve_drop_frac, p.model_gate.curve_drop_lat), (True, 0.08, 2.2))
+
+  def test_modes_0_1_have_no_gate(self):
+    for mode in (0, 1):
+      self.assertIsNone(self.planner(mode=mode).model_gate)
+
+
 if __name__ == "__main__":
   unittest.main()
