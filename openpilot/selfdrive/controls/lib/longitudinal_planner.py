@@ -51,7 +51,8 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     # The output is the cruise law toward the set speed, plus the driving model's own request (no accel boost) only while the model gate
     # is open, i.e. while the model plans a slowdown (stop, red light, curve, slow traffic). The mpc still runs
     self.stock_like_acc_model = stock_like_acc_model(CP, CP_SP)
-    # the gate's 'curve drop' trigger: on unless the live tune says {"curve_drop": false}; its two thresholds from the same tune (read once, at start)
+    # the gate's 'curve drop' trigger: on unless the live tune says {"curve_drop": false}; its two thresholds from the same tune (read once, at start).
+    # Test mode {"curve_lat_only": true}: the trigger needs only the predicted lateral acceleration (the gate opens for every curve above curve_drop_lat)
     self.model_gate = StockAccModelGate(dt, *self._curve_drop()) if self.stock_like_acc_model else None
     # controller 4's urgent braking (stock_acc_urgency.py): on unless the live tune HyundaiStockAccTune says {"urgent": false} (read once, at start)
     self.urgent_rule = StockAccUrgency() if self.stock_like_acc_model and self._urgent_on() else None
@@ -92,15 +93,15 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
       return True, True
 
   @staticmethod
-  def _curve_drop() -> tuple[bool, float, float]:
+  def _curve_drop() -> tuple[bool, float, float, bool]:
     try:
-      on, frac, lat, problems = curve_drop_from_tune(Params().get(TUNE_PARAM_KEY))
-    except Exception:  # the car must drive: a param that cannot be read is the default (on, default thresholds)
+      on, frac, lat, lat_only, problems = curve_drop_from_tune(Params().get(TUNE_PARAM_KEY))
+    except Exception:  # the car must drive: a param that cannot be read is the default (on, default thresholds, no test mode)
       cloudlog.exception("stock-like cruise: model gate curve drop tune unreadable, default on")
-      return True, CURVE_DROP_FRAC, CURVE_DROP_LAT
+      return True, CURVE_DROP_FRAC, CURVE_DROP_LAT, False
     if problems:
       cloudlog.error({"event": "stock-like cruise model gate tune", "problems": problems})
-    return on, frac, lat
+    return on, frac, lat, lat_only
 
   def update(self, sm):
     LongitudinalPlannerSP.update(self, sm)

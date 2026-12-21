@@ -15,7 +15,9 @@ drops modestly below the speed of the car. A stop, queue or slow-traffic plan dr
              largest within its look-ahead) of at least curve_drop_lat. Keeps while drop > max(0.75 * CURVE_DROP_ABS, 0.75 * curve_drop_frac * v)
              and pred_lat >= curve_drop_lat - CURVE_DROP_LAT_KEEP. It does not use the curve offset, so it also works when Smart Cruise
              Control Vision replaces CurveSpeed. Live tune (planner start): "curve_drop" (switch, on), "curve_drop_frac" (0.08),
-             "curve_drop_lat" (2.2 m/s^2), params.curve_drop_from_tune. Off, the gate is the gate without it, frame for frame
+             "curve_drop_lat" (2.2 m/s^2), params.curve_drop_from_tune. Off, the gate is the gate without it, frame for frame.
+             TEST mode "curve_lat_only" (off): the drop is not needed, pred_lat alone opens (>= curve_drop_lat) and keeps (>= curve_drop_lat -
+             CURVE_DROP_LAT_KEEP); the trigger is named 'curve lat' and is the curve drop in every other way (onset, the guard below)
   plan stop  the plan ends at a near stop (see below) while the car rolls at STOP_OPEN_V or faster and the model's request brakes (below
              STOP_OPEN_A), held for OPEN_S: the slow approach to a stop. A creeping restart has a positive request and does not open it
 The gate opens on a trigger and closes after the plan has been inside the smaller release margins for HOLD_S (hysteresis plus hold).
@@ -89,11 +91,13 @@ def pred_lat_accel(model, roll: float) -> float:
 
 
 class StockAccModelGate:
-  def __init__(self, dt: float = DT, curve_drop: bool = True, curve_drop_frac: float = CURVE_DROP_FRAC, curve_drop_lat: float = CURVE_DROP_LAT):
+  def __init__(self, dt: float = DT, curve_drop: bool = True, curve_drop_frac: float = CURVE_DROP_FRAC, curve_drop_lat: float = CURVE_DROP_LAT,
+               curve_lat_only: bool = False):
     self.open_n = max(1, round(OPEN_S / dt))
     self.curve_drop = curve_drop
     self.curve_drop_frac = curve_drop_frac
     self.curve_drop_lat = curve_drop_lat
+    self.curve_lat_only = curve_lat_only
     self.dt = dt
     self.hold_n = round(HOLD_S / dt)
     self.stop_hold_n = round(STOP_HOLD_S / dt)
@@ -142,15 +146,17 @@ class StockAccModelGate:
     stop_open = plan_stop and v >= STOP_OPEN_V and a_model < STOP_OPEN_A
     # curve drop: a smaller drop than deep together with a curve that the model's path predicts (pred_lat, see pred_lat_accel)
     cd_margin = max(CURVE_DROP_ABS, self.curve_drop_frac * v)
-    cd_open = self.curve_drop and drop > cd_margin and pred_lat >= self.curve_drop_lat
-    cd_keep = self.curve_drop and drop > CURVE_DROP_KEEP * cd_margin and pred_lat >= self.curve_drop_lat - CURVE_DROP_LAT_KEEP
+    # (test mode curve_lat_only: the drop is not needed)
+    cd_open = self.curve_drop and (self.curve_lat_only or drop > cd_margin) and pred_lat >= self.curve_drop_lat
+    cd_keep = self.curve_drop and (self.curve_lat_only or drop > CURVE_DROP_KEEP * cd_margin) and pred_lat >= self.curve_drop_lat - CURVE_DROP_LAT_KEEP
     if not self.on:
       # _count: the triggers without curve drop (the gate as it was), _count_any: with it. Without curve drop they are equal
       self._count = self._count + 1 if (deep_open or curve_open or stop_open) else 0
       self._count_any = self._count_any + 1 if (deep_open or curve_open or stop_open or cd_open) else 0
       if stop or self._count_any >= self.open_n:
         self.on = True
-        self.trigger = 'stop' if stop else 'deep' if deep_open else 'curve' if curve_open else 'plan stop' if stop_open else 'curve drop'
+        self.trigger = 'stop' if stop else 'deep' if deep_open else 'curve' if curve_open else 'plan stop' if stop_open else \
+                       'curve lat' if self.curve_lat_only else 'curve drop'
         # the curve drop opened it early: without it the gate would still be closed (see update while open)
         # (_count is kept: while early, the other triggers go on counting from here, as the closed gate without curve drop would)
         self._early = not (stop or self._count >= self.open_n)

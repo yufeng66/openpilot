@@ -630,6 +630,22 @@ class TestCurveDrop(unittest.TestCase):
   def test_an_unreadable_param_gives_the_defaults(self):
     p = self.planner(side_effect=RuntimeError("no params"))
     self.assertEqual((p.model_gate.curve_drop, p.model_gate.curve_drop_frac, p.model_gate.curve_drop_lat), (True, 0.08, 2.2))
+    self.assertFalse(p.model_gate.curve_lat_only)
+
+  def test_the_test_mode_curve_lat_only(self):
+    # {"curve_lat_only": true, "curve_drop_lat": 1.5}: a curve of 1.6 m/s^2 ahead opens the gate with no planned drop at all
+    self.assertFalse(self.planner().model_gate.curve_lat_only)
+    p, q = self.planner('{"curve_lat_only": true, "curve_drop_lat": 1.5}'), self.planner('{"curve_drop_lat": 1.5}')
+    for _ in range(p.model_gate.open_n):
+      p.update(self.curve_sm(yaw_rate=0.08, drop=0.0))
+      q.update(self.curve_sm(yaw_rate=0.08, drop=0.0))
+    self.assertTrue(p.model_gate.on)
+    self.assertEqual(p.model_gate.trigger, 'curve lat')
+    self.assertFalse(q.model_gate.on)  # off (the default): the drop is still needed
+    r = self.planner('{"curve_lat_only": true, "curve_drop": false}')
+    for _ in range(20):
+      r.update(self.curve_sm(yaw_rate=0.12, drop=0.0))
+    self.assertFalse(r.model_gate.on)
 
   def test_modes_0_1_have_no_gate(self):
     for mode in (0, 1):
