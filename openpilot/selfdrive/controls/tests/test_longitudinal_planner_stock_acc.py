@@ -70,6 +70,7 @@ class SM(dict):
   def __init__(self):
     super().__init__()
     self.logMonoTime = {}
+    self.updated, self.valid = dict.fromkeys(('lateralTorqueParameters',), False), dict.fromkeys(('lateralTorqueParameters',), False)
 
   def __missing__(self, key):
     self[key] = getattr(messaging.new_message(key), key)
@@ -743,6 +744,117 @@ class TestCurveSpeedRule(unittest.TestCase):
         self.assertEqual((p.output_should_stop, p.mpc.source, p.urgency), (q.output_should_stop, q.mpc.source, q.urgency))
         active += p.curve_rule.active
     self.assertGreater(active, 100)
+
+  SPEEDS = [v / 2.23694 for v in range(15, 90, 5)]
+  FACTORS = [1.73, 1.88, 2.02, 2.15, 2.24, 2.29, 2.31, 2.32, 2.37, 2.48, 2.57, 2.61, 2.66, 2.71, 2.81]
+
+  def torque_sm(self, updated=True, valid=True, sm=None, **kw):
+    """a frame with a lateralTorqueParameters message"""
+    sm = self.sharp_sm() if sm is None else sm
+    n = len(self.SPEEDS)
+    tp = messaging.new_message('lateralTorqueParameters').lateralTorqueParameters
+    fields = {'useParams': True, 'speedBinCenters': self.SPEEDS, 'speedBinLatAccelFactors': self.FACTORS, 'speedBinFrictions': [0.1] * n,
+              'speedBinValid': [True] * n, 'latAccelFactorFiltered': 2.4, 'frictionCoefficientFiltered': 0.12} | kw
+    for k, v in fields.items():
+      setattr(tp, k, v)
+    sm['lateralTorqueParameters'] = tp
+    sm.updated['lateralTorqueParameters'], sm.valid['lateralTorqueParameters'] = updated, valid
+    return sm
+
+  def test_the_steering_table_reaches_the_rule(self):
+    p = self.planner('{"curve_speed": true}')
+    self.assertEqual((p.curve_rule.share, p.curve_rule.tol, p.curve_rule.steer, p.curve_rule.dt), (0.80, 0.10, True, p.dt))
+    p.update(self.torque_sm(updated=False))
+    self.assertIsNone(p.curve_rule.table)
+    p.update(self.torque_sm(valid=False))  # (the steering controller does not take a message that is not valid either)
+    self.assertIsNone(p.curve_rule.table)
+    off = self.torque_sm()
+    off['controlsState'].longControlState = 'off'  # it is also taken while not engaged
+    p.update(off)
+    np.testing.assert_allclose(p.curve_rule.table, (self.SPEEDS, self.FACTORS), rtol=1e-6)
+    p.update(self.torque_sm(speedBinLatAccelFactors=[2.0] * 15, valid=False))
+    self.assertAlmostEqual(p.curve_rule.table[1][0], 1.73, places=6)  # it keeps the last one
+    p.update(self.torque_sm(speedBinValid=[False, False] + [True] * 13))  # nodes that are not learned: as the controller, the nearest learned
+    self.assertEqual(len(p.curve_rule.table[0]), 13)
+    self.assertAlmostEqual(p.curve_rule.table[1][0], 2.02, places=6)
+    p.update(self.torque_sm(speedBinValid=[False] * 15))  # nothing learned: no table, so the rule's one fixed limit without the allowance
+    self.assertIsNone(p.curve_rule.table)
+
+  def test_the_table_is_the_steering_controllers_table(self):
+    from openpilot.sunnypilot.selfdrive.controls.lib.latcontrol_torque_ext import LatControlTorqueExt
+    for valid in ([True] * 15, [True] * 7 + [False] * 4 + [True] * 4):
+      p = self.planner('{"curve_speed": true}')
+      sm = self.torque_sm(speedBinValid=valid)
+      p.update(sm)
+      c = types.SimpleNamespace(_speed_dep_car_cfg=None, CP=p.CP, lac_torque=mock.MagicMock())
+      LatControlTorqueExt.update_speed_dep_torque(c, sm['lateralTorqueParameters'], 4)
+      self.assertEqual(p.curve_rule.table, (c._speed_dep_speed_bp, c._speed_dep_lat_accel_factor_bp))
+
+  def test_the_rule_falls_back_where_the_controller_has_no_table(self):
+    for kw in ({'useParams': False}, {'speedBinCenters': []}, {'speedBinLatAccelFactors': self.FACTORS[:-1]}, {'speedBinValid': []},
+               {'speedBinLatAccelFactors': [float('nan')] + self.FACTORS[1:]}, {'speedBinCenters': self.SPEEDS[::-1]}):
+      with self.subTest(kw=str(kw)[:50]):
+        p = self.planner('{"curve_speed": true}')
+        p.update(self.torque_sm())
+        self.assertIsNotNone(p.curve_rule.table)
+        p.update(self.torque_sm(**kw))
+        self.assertIsNone(p.curve_rule.table)
+    # the switch, and neural network lateral control (its controller does not use the table)
+    p = self.planner('{"curve_speed": true, "curve_speed_steer": false, "curve_speed_share": 0.1, "curve_speed_tol": 1}')
+    self.assertEqual((p.curve_rule.share, p.curve_rule.tol, p.curve_rule.steer), (0.60, 0.20, False))
+    p.update(self.torque_sm())
+    self.assertIsNone(p.curve_rule.table)
+    for on, path, steer in ((True, 'X.json', False), (True, lp.MOCK_MODEL_PATH, True), (False, 'X.json', True)):
+      with mock.patch.object(lp, 'Params') as P:
+        P.return_value.get.return_value = '{"curve_speed": true}'
+        P.return_value.get_bool.return_value = on
+        CP_SP = structs.CarParamsSP()
+        CP_SP.neuralNetworkLateralControl.model.path = path
+        self.assertEqual(lp.LongitudinalPlanner._curve_speed(CP_SP)[-1], steer)
+    # a neural network setting that cannot be read: the rule stays ON with its one fixed limit; a tune that cannot be read: off, as before
+    with mock.patch.object(lp, 'Params') as P:
+      P.return_value.get.return_value = '{"curve_speed": true}'
+      P.return_value.get_bool.side_effect = RuntimeError("no param")
+      self.assertEqual(lp.LongitudinalPlanner._curve_speed(structs.CarParamsSP()), (1.8, 2.0, 1.0, 0.80, 0.10, False))
+      P.return_value.get_bool.side_effect = None
+      P.return_value.get_bool.return_value = True
+      self.assertEqual(lp.LongitudinalPlanner._curve_speed(None)[-1], False)  # (no CarParamsSP to read the model path from)
+      P.return_value.get.side_effect = RuntimeError("no param")
+      self.assertIsNone(lp.LongitudinalPlanner._curve_speed(structs.CarParamsSP()))
+
+  def test_the_table_lowers_the_request_in_a_slow_curve(self):
+    def out(tune, **kw):
+      p = self.planner(tune)
+      for _ in range(40):
+        p.update(self.torque_sm(sm=self.sharp_sm(v=14.0, yaw_rate=0.28, t_curve=3.0), **kw))
+      return p.output_a_target
+    on, off = out('{"curve_speed": true}'), out('{"curve_speed": true, "curve_speed_steer": false}')
+    self.assertLess(on, off - 0.05)
+    self.assertEqual(out('{"curve_speed": true}', useParams=False), off)
+
+  def test_the_plans_valid_flag_does_not_depend_on_the_table(self):
+    # plannerd's own SubMaster arguments: with every other service alive and valid, all_checks is true without the new message, and with an invalid one
+    import ast
+    import inspect
+    from openpilot.selfdrive.controls import plannerd
+    nodes = list(ast.walk(ast.parse(inspect.getsource(plannerd.main))))
+    call = next(n for n in nodes if isinstance(n, ast.Call) and ast.unparse(n.func).endswith('SubMaster'))
+    ignore = next(n.value for n in nodes if isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) == 'ignore_services')
+    env = {'gps_location_service': 'gpsLocation'}
+    env['ignore_services'] = eval(ast.unparse(ignore), env)
+    services = eval(ast.unparse(call.args[0]), env)
+    self.assertIn('lateralTorqueParameters', services)
+    kw = {k.arg: eval(ast.unparse(k.value), env) for k in call.keywords}
+    with mock.patch.object(messaging, 'sub_sock'), mock.patch.object(messaging, 'Poller'):
+      sm = messaging.SubMaster(services, **kw)
+    others = [s for s in services if s not in env['ignore_services']]
+    for s in others:
+      sm.alive[s] = sm.freq_ok[s] = sm.valid[s] = True
+    self.assertFalse(sm.alive['lateralTorqueParameters'] or sm.valid['lateralTorqueParameters'])
+    self.assertTrue(sm.all_checks())
+    sm.valid['modelV2'] = False
+    self.assertFalse(sm.all_checks())
+
 
 if __name__ == "__main__":
   unittest.main()

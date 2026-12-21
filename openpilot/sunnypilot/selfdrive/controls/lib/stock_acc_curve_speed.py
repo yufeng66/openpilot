@@ -3,12 +3,19 @@ Controller 4 (Stock+Model): the curve speed rule, a last resort that brakes for 
 
 The driving model plans sharp curves at 2.0-3.3 m/s^2 of lateral acceleration; this car's steering gives about 2.0-2.3 (12-21 twisty-road
 drives). The rule reads the model's path (the same inputs as the gate's pred_lat_accel) and asks for the braking that brings the car to the
-speed at which each point of the path would need at most LAT of lateral acceleration. It ONLY LOWERS the planner's request: the planner sends
-min(its own request, the rule's request) while the rule is active. Live tune keys "curve_speed" (switch, off by default), "curve_speed_lat",
-"curve_speed_cap", "curve_speed_jerk" (params.curve_speed_from_tune).
+speed at which each point of the path would need at most the limit LIM_i of lateral acceleration. It ONLY LOWERS the planner's request: the
+planner sends min(its own request, the rule's request) while the rule is active. Live tune keys "curve_speed" (switch, off by default),
+"curve_speed_lat", "curve_speed_cap", "curve_speed_jerk", "curve_speed_share", "curve_speed_tol", "curve_speed_steer" (params.curve_speed_from_tune).
+
+The limit of point i (12-21: this car's steering is weaker at low speed, and the points less than 0.5 s ahead are noisy). In words: a curve ahead
+is planned for the lower of LAT and SHARE of the steering; the road up to T_NEAR ahead may take TOL more, which fades out by T_FAR.
+  F(v) = the learned lateral acceleration factor at the speed v, the table the steering controller uses (set_steer_table), clipped to F_MIN..F_MAX
+  w_i = 1 up to t_i = T_NEAR, linear to 0 at T_FAR;  plan = min(LAT, SHARE * F(v_i));  LIM_i = min(plan * (1 + TOL * w_i), CEIL * F(v_i))
+v_i is the allowed speed itself (below), so it is solved in FIX_STEPS steps, downward from the speed that LAT * (1 + TOL * w_i) allows.
+Fallback: with "curve_speed_steer" false or without a usable table, LIM_i = LAT for every point (one fixed limit, no allowance).
 
 Each frame, from the path points i with 0 < t_i < LOOKAHEAD_S:
-  k_i = |yaw_rate_i| / max(planned speed_i, 3); allowed speed v_i^2 = max(LAT + sign(yaw_rate_i) * g * roll, 0.3) / max(k_i, 1e-5)
+  k_i = |yaw_rate_i| / max(planned speed_i, 3); allowed speed v_i^2 = max(LIM_i + sign(yaw_rate_i) * g * roll, 0.3) / max(k_i, 1e-5)
   (the bank as in pred_lat_accel: lat = v * yaw_rate - g * roll); d_i = path distance to point i (trapezoid of the planned speed, at least
   max(5 m, v_ego * T_MIN): near points act as a speed controller with a time constant of about T_MIN); a_i = (v_i^2 - v_ego^2) / (2 d_i);
   a_need = the lowest a_i. A positive a_need is the acceleration the path still allows; without a usable point it is A_FREE.
@@ -23,6 +30,8 @@ Input that is not finite, or no path, gives a_need = A_FREE (an active rule rise
 Pure Python, no openpilot imports but the logger and the gate's constants.
 """
 import math
+from bisect import bisect_right
+from itertools import pairwise
 
 from openpilot.common.constants import ACCELERATION_DUE_TO_GRAVITY
 from openpilot.common.swaglog import cloudlog
@@ -39,11 +48,19 @@ START_S = 0.25       # s ... this long starts the rule
 START_V = 11.2       # m/s (25 mph): the rule never starts below this (turns at intersections); once started it goes on below it
 END_A = -0.05        # m/s^2, the rule ends when a_need is above this and rq has risen to the planner's own request ...
 END_S = 1.0          # s ... for this long without a break (a path that flickers to "no need" for less leaves the rule active)
+T_NEAR = 0.5         # s, points up to here get the whole allowance TOL ...
+T_FAR = 1.0          # s ... and points from here on none of it
+F_MIN, F_MAX = 1.5, 4.0  # m/s^2, the range the learned lateral acceleration factor is clipped to
+CEIL = 0.98          # no point may need more than this share of the steering, with the allowance
+FIX_STEPS = 5        # steps of the solution for the allowed speed
 
 
 class StockAccCurveSpeed:
-  def __init__(self, lat: float, cap: float, jerk: float, dt: float = DT):
+  def __init__(self, lat: float, cap: float, jerk: float, dt: float = DT, share: float = 0.80, tol: float = 0.10, steer: bool = True):
     self.lat, self.cap, self.jerk, self.dt = lat, cap, jerk, dt
+    self.share, self.tol, self.steer = share, tol, steer
+    self.table: tuple[list[float], list[float]] | None = None  # the steering table in use: speeds (m/s), factors (m/s^2)
+    self._table_logged: bool | None = None
     self.start_n = max(1, round(START_S / dt))
     self.end_n = max(1, round(END_S / dt))
     self.state = 'inactive'
@@ -61,17 +78,51 @@ class StockAccCurveSpeed:
     self.rq = 0.0
     self.a_need = A_FREE
     self.worst = (math.nan, math.nan, math.nan)  # allowed speed, curvature, distance of the most demanding point
+    self.worst_lim = (math.nan, math.nan)  # its limit and its weight (0 without the steering table: no allowance)
     self._on_count = 0
     self._end_count = 0
     self._frames = 0
     self._rq_min = 0.0
 
+  def set_steer_table(self, speeds, factors) -> None:
+    """the learned lateral acceleration factor by speed, as the steering controller uses it. A table that is not usable (empty, different lengths, a
+    value that is not finite, speeds that do not rise) gives the fallback until the next usable one. Never raises"""
+    table = None
+    try:
+      vs, fs = [float(x) for x in speeds], [float(x) for x in factors]
+      if vs and len(vs) == len(fs) and all(math.isfinite(x) for x in vs + fs) and all(a < b for a, b in pairwise(vs)):
+        table = (vs, fs)
+    except Exception:  # not numbers, not a list, ...
+      table = None
+    self.table = table if self.steer else None
+    used = self.table is not None
+    if used != self._table_logged:
+      self._table_logged = used
+      cloudlog.info({"event": "stock-like cruise curve speed table", "steer": used})
+
+  def _factor(self, v: float) -> float:
+    vs, fs = self.table
+    i = bisect_right(vs, v)
+    f = fs[0] if i == 0 else fs[-1] if i == len(vs) else fs[i - 1] + (fs[i] - fs[i - 1]) * (v - vs[i - 1]) / (vs[i] - vs[i - 1])
+    return min(max(F_MIN, f), F_MAX)  # (this order gives F_MIN for nan)
+
+  def _allowed(self, bank: float, k: float, w: float) -> tuple[float, float]:
+    """(allowed speed squared, limit) of a point: the bank term, the curvature, the weight of the allowance"""
+    more = 1.0 + self.tol * w
+    lim = self.lat * more
+    va2 = max(lim + bank, NUM_MIN) / k
+    for _ in range(FIX_STEPS):
+      f = self._factor(math.sqrt(va2))
+      lim = min(min(self.lat, self.share * f) * more, CEIL * f)
+      va2 = max(lim + bank, NUM_MIN) / k
+    return va2, lim
+
   def need(self, model, roll: float, v_ego: float) -> float:
-    """a_need of this frame (A_FREE when there is no usable point); keeps the most demanding point in self.worst"""
+    """a_need of this frame (A_FREE when there is no usable point); keeps the most demanding point in self.worst and self.worst_lim"""
     g = ACCELERATION_DUE_TO_GRAVITY
-    best, worst = A_FREE, (math.nan, math.nan, math.nan)
+    best, worst, worst_lim = A_FREE, (math.nan, math.nan, math.nan), (math.nan, math.nan)
     if not (math.isfinite(v_ego) and math.isfinite(roll)):
-      self.worst = worst
+      self.worst, self.worst_lim = worst, worst_lim
       return A_FREE
     v_now = max(v_ego, 0.0)
     v2 = v_now * v_now  # (not ** 2: that raises OverflowError on an absurd speed, and the planner must never raise)
@@ -89,11 +140,16 @@ class StockAccCurveSpeed:
         continue
       k = max(abs(yaw_rate) / max(v, V_PLAN_MIN), K_MIN)
       sign = 1.0 if yaw_rate > 0 else -1.0 if yaw_rate < 0 else 0.0
-      va2 = max(self.lat + sign * g * roll, NUM_MIN) / k
+      if self.table is None:
+        w, lim = 0.0, self.lat
+        va2 = max(lim + sign * g * roll, NUM_MIN) / k
+      else:
+        w = 1.0 if t <= T_NEAR else max(0.0, (T_FAR - t) / (T_FAR - T_NEAR))
+        va2, lim = self._allowed(sign * g * roll, k, w)
       a = (va2 - v2) / (2.0 * max(d, d_min))
       if a < best:
-        best, worst = a, (math.sqrt(va2), k, max(d, d_min))
-    self.worst = worst
+        best, worst, worst_lim = a, (math.sqrt(va2), k, max(d, d_min)), (lim, w)
+    self.worst, self.worst_lim = worst, worst_lim
     return best
 
   def update(self, model, roll: float, v_ego: float, a_ego: float, a_other: float, pred_lat: float = math.nan) -> float:
@@ -133,8 +189,10 @@ class StockAccCurveSpeed:
       return round(float(x), n) if math.isfinite(x) else None
     on = self.active
     va, k, d = self.worst
+    lim, w = self.worst_lim
     msg = {"event": "stock-like cruise curve speed", "on": on, "v_ego": num(v, 2), "a_need": num(self.a_need, 2), "v_allow": num(va, 2),
-           "curvature": num(k, 4), "distance": num(d, 1), "pred_lat": num(pred_lat, 2)}
+           "curvature": num(k, 4), "distance": num(d, 1), "pred_lat": num(pred_lat, 2),
+           "lim": num(lim, 2), "w": num(w, 2), "steer": self.table is not None}
     if not on:
       msg.update({"seconds_on": round(self._frames * self.dt, 1), "rq_min": num(self._rq_min, 2)})
     cloudlog.info(msg)

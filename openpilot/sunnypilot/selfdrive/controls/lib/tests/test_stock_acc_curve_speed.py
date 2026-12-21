@@ -1,6 +1,7 @@
 """
 Controller 4's curve speed rule (stock_acc_curve_speed.py): the braking that brings the car to the speed at which the model's path needs at most
-LAT of lateral acceleration. It only lowers the planner's request, at a limited jerk in both directions.
+a limit of lateral acceleration (LAT, or with the steering table the lower of LAT and a share of the steering). It only lowers the planner's request,
+at a limited jerk in both directions.
 """
 import math
 import unittest
@@ -352,6 +353,141 @@ class TestReviewFindings(unittest.TestCase):
     out = [r.update(path(k=0.01), 0.0, 1e200, 0.0, 0.5) for _ in range(12)]
     self.assertTrue(all(math.isfinite(x) for x in out))
     self.assertGreaterEqual(min(out), -2.0)
+
+
+MPH = 1 / 2.23694
+# the car's learned factors on 12-21 (route 00000209), 15 to 85 mph
+TABLE = ([v * MPH for v in range(15, 90, 5)], [1.73, 1.88, 2.02, 2.15, 2.24, 2.29, 2.31, 2.32, 2.37, 2.48, 2.57, 2.61, 2.66, 2.71, 2.81])
+
+
+def factor(v, table=TABLE):
+  return min(max(float(np.interp(v, *table)), 1.5), 4.0)
+
+
+def steer_rule(table=TABLE, **kw):
+  r = rule(**kw)
+  with mock.patch.object(C.cloudlog, 'info'):
+    r.set_steer_table(*table)
+  return r
+
+
+def one_point(t, k, v=20.0):
+  """a path whose only curved point is at time t (the planned speed is v)"""
+  tt = [0.0, t]
+  return NS(position=NS(t=tt), velocity=NS(x=[v, v]), orientationRate=NS(z=[0.0, k * v]))
+
+
+class TestSteeringLimit(unittest.TestCase):
+  def test_the_limit_by_speed(self):
+    for k, sharp in ((0.05, True), (0.02, True), (0.004, False), (0.002, False)):
+      with self.subTest(k=k):
+        r = steer_rule()
+        r.need(one_point(3.0, k, 25.0), 0.0, 30.0)
+        va = r.worst[0]
+        self.assertEqual(r.worst_lim[1], 0.0)
+        if sharp:  # below about 31 mph 80 % of the steering is less than 1.8: the allowed speed solves v^2 k = 0.8 F(v)
+          self.assertLess(va, math.sqrt(1.8 / k) - 0.1)
+          self.assertAlmostEqual(va * va * k, 0.8 * factor(va), delta=1e-3)
+          self.assertAlmostEqual(r.worst_lim[0], 0.8 * factor(va), delta=1e-3)
+        else:
+          self.assertEqual(r.worst_lim[0], 1.8)
+          self.assertEqual(va, math.sqrt(1.8 / k))
+
+  def test_the_weights_and_the_ceiling(self):
+    k = 0.004  # a fast curve: the plan limit is 1.8
+    for t, w in ((0.1, 1.0), (0.5, 1.0), (0.75, 0.5), (0.9, 0.2), (1.0, 0.0), (2.0, 0.0)):
+      r = steer_rule()
+      r.need(one_point(t, k), 0.0, 30.0)
+      self.assertAlmostEqual(r.worst_lim[1], w, places=9)
+      self.assertAlmostEqual(r.worst_lim[0], 1.8 * (1 + 0.1 * w), places=9)
+    r = steer_rule(share=0.95, tol=0.20)  # 0.95 * 1.2 is more than the ceiling: 0.98 of the steering
+    r.need(one_point(0.3, 0.05), 0.0, 30.0)
+    self.assertAlmostEqual(r.worst_lim[0], 0.98 * factor(r.worst[0]), delta=1e-3)
+    # the clip of the learned factor: a very weak and a very strong table
+    for f, lim in ((0.6, 0.8 * 1.5), (9.0, 0.8 * 4.0)):
+      r = steer_rule(table=([5.0, 30.0], [f, f]), lat=9.0)
+      r.need(one_point(3.0, 0.02), 0.0, 30.0)
+      self.assertAlmostEqual(r.worst_lim[0], lim, places=9)
+
+  def test_the_bank_is_outside_the_share(self):
+    for sign, roll in ((1.0, 0.03), (-1.0, 0.03)):
+      r = steer_rule()
+      m = one_point(3.0, 0.02)
+      m.orientationRate.z[1] *= sign
+      r.need(m, roll, 30.0)
+      va = r.worst[0]
+      self.assertAlmostEqual(va * va * 0.02, 0.8 * factor(va) + sign * G * roll, delta=1e-3)
+
+  def test_no_cliff_in_a_steady_curve(self):
+    # the need as a function of the lateral acceleration in the curve: free at the limit of the plan, then falling without a step
+    for v in (22 * MPH, 39 * MPH):
+      lats = np.arange(1.2, 2.4, 0.005)
+      needs = [steer_rule().need(path(v, la / v ** 2, 0.0), 0.0, v) for la in lats]
+      self.assertLess(max(-np.diff(needs)), 0.05)
+      plan = min(1.8, 0.8 * factor(v))
+      at_plan = steer_rule().need(path(v, plan / v ** 2, 0.0), 0.0, v)
+      self.assertAlmostEqual(at_plan, 0.0, delta=0.01)
+      self.assertGreater(steer_rule().need(path(v, 1.05 * plan / v ** 2, 0.0), 0.0, v), rule(lat=plan).need(path(v, 1.05 * plan / v ** 2, 0.0), 0.0, v) + 0.1)
+
+  def test_a_table_never_allows_more_than_lat_beyond_the_near_points(self):
+    rng = np.random.default_rng(3)
+    for _ in range(300):
+      fs = np.clip(1.5 + np.cumsum(rng.uniform(-0.5, 0.8, 15)), 0.5, 6.0).tolist()
+      r, roll, v = steer_rule(table=(TABLE[0], fs)), float(rng.normal(0, 0.03)), 35.0
+      m = one_point(float(rng.uniform(1.0, 5.9)), float(rng.uniform(0.001, 0.08)))
+      self.assertLessEqual(r.need(m, roll, v), rule().need(m, roll, v))
+      self.assertFalse(r.worst_lim[0] > 1.8)  # (nan: no point asks for less than A_FREE)
+
+  def test_off_or_no_usable_table_is_the_fixed_limit(self):
+    v, f = TABLE
+    bad = {'none': None, 'empty': ([], []), 'not lists': (None, None), 'nan factor': (v, [math.nan] + f[1:]), 'inf speed': (v[:-1] + [math.inf], f),
+           'not rising': ([v[1], v[1]] + v[2:], f), 'falling': (v[::-1], f), 'lengths': (v[:-1], f), 'text': (['a'] * 15, f), 'huge': (v, [10 ** 400] + f[1:])}
+    rng = np.random.default_rng(4)
+    frames = [(path(float(rng.uniform(5, 30)), float(rng.choice([0.0, 0.002, 0.01, 0.03])), float(rng.uniform(0, 6)), float(rng.choice([-1, 1]))),
+               float(rng.normal(0, 0.03)), float(rng.uniform(5, 30)), float(rng.uniform(-2, 2)), float(rng.uniform(-3, 2))) for _ in range(400)]
+
+    def out(r):
+      return [(r.update(*x), r.rq, r.a_need, r.active, r.worst_lim) for x in frames]
+    ref = rule()
+    base = out(ref)
+    self.assertTrue(any(x[3] for x in base))
+    for (m, roll, v_ego, _, _), x in zip(frames, base, strict=True):  # the formula of the one fixed limit, written out again
+      need = C.A_FREE
+      for t, p, y in zip(T, m.velocity.x, m.orientationRate.z, strict=True):
+        if 0.0 < t < 6.0:
+          va2 = max(1.8 + float(np.sign(y)) * G * roll, 0.3) / max(abs(y) / max(p, 3.0), 1e-5)
+          need = min(need, (va2 - v_ego ** 2) / (2 * max(p * t, 5.0, v_ego * 0.5)))
+      self.assertAlmostEqual(x[2], need, places=6)
+    for name, table in bad.items():
+      with self.subTest(table=name):
+        r = steer_rule()
+        with mock.patch.object(C.cloudlog, 'info') as info:
+          for _ in range(3):
+            r.set_steer_table(*(table or ([], [])))
+        self.assertEqual(info.call_count, 1)  # one line for the change, not one per message
+        self.assertFalse(info.call_args[0][0]['steer'])
+        self.assertIsNone(r.table)
+        self.assertEqual(out(r), base)
+    r = steer_rule(steer=False)
+    self.assertIsNone(r.table)
+    self.assertEqual(out(r), base)
+    self.assertNotEqual([x[2] for x in out(steer_rule())], [x[2] for x in base])
+
+  def test_absurd_input_does_not_raise(self):
+    for table in (([-1e308, 1e308], [-1e308, 1e308]), ([5.0], [2.0]), ([5.0, 5.0 + 1e-15], [1.6, 3.9])):
+      r = steer_rule(table=table)
+      for m, roll, v in ((path(k=0.01), 0.0, 1e200), (path(k=1e300), 1e308, 20.0), (path(k=1e300, sign=-1.0), 1e308, 20.0), (path(k=0.02), -0.5, 20.0),
+                         (path(k=0.01), math.nan, 20.0), (path(k=math.nan), 0.0, 20.0), (path(v=1e308, k=1.0), 0.0, 20.0)):
+        out = [r.update(m, roll, v, 0.0, 0.5) for _ in range(6)]
+        self.assertTrue(all(math.isfinite(x) and -2.0 <= x <= 0.5 for x in out))
+
+  def test_the_log_line(self):
+    for r, lim, steer in ((steer_rule(), 0.8 * factor(9.0), True), (rule(), 1.8, False)):
+      with mock.patch.object(C.cloudlog, 'info') as info:
+        run(r, 5, path(20.0, 0.02, 3.0))
+      msg = info.call_args[0][0]
+      self.assertEqual((msg['steer'], msg['w']), (steer, 0.0))
+      self.assertAlmostEqual(msg['lim'], lim, delta=0.03)
 
 
 if __name__ == "__main__":

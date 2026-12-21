@@ -20,10 +20,13 @@ from openpilot.selfdrive.car.cruise import V_CRUISE_MAX, V_CRUISE_UNSET
 from openpilot.common.swaglog import cloudlog
 
 from openpilot.sunnypilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlannerSP
+from openpilot.sunnypilot.selfdrive.controls.lib.nnlc.helpers import MOCK_MODEL_PATH
+from openpilot.sunnypilot.selfdrive.controls.lib.speed_dep_helpers import build_speed_dep_bp
 from openpilot.sunnypilot.selfdrive.controls.lib.stock_acc_curve_speed import StockAccCurveSpeed
 from openpilot.sunnypilot.selfdrive.controls.lib.stock_acc_model_gate import StockAccModelGate, pred_lat_accel
 from openpilot.sunnypilot.selfdrive.controls.lib.stock_acc_stop_target import StockAccStopTarget
 from openpilot.sunnypilot.selfdrive.controls.lib.stock_acc_urgency import StockAccUrgency, lower_request
+from opendbc.sunnypilot.car.interfaces import get_speed_dep_config
 from opendbc.sunnypilot.car.hyundai.stock_acc import TUNE_PARAM_KEY, stock_like_acc_enabled, stock_like_acc_model
 from opendbc.sunnypilot.car.hyundai.stock_acc.params import CURVE_DROP_FRAC, CURVE_DROP_LAT, curve_drop_from_tune, curve_speed_from_tune, \
                                                          planner_switches_from_tune, urgent_from_tune
@@ -64,8 +67,8 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     self.stop_rule = StockAccStopTarget(dt, stop_target=stop_target, early_brake=early_brake) if stop_target or early_brake else None
     # controller 4's curve speed rule (stock_acc_curve_speed.py, a last resort): off unless the live tune says {"curve_speed": true} (read once, at
     # start); none when off, so the planner is what it was
-    curve_speed = self._curve_speed() if self.stock_like_acc_model else None
-    self.curve_rule = StockAccCurveSpeed(*curve_speed, dt=dt) if curve_speed is not None else None
+    curve_speed = self._curve_speed(CP_SP) if self.stock_like_acc_model else None
+    self.curve_rule = StockAccCurveSpeed(*curve_speed[:3], dt, *curve_speed[3:]) if curve_speed is not None else None
     self.mpc = LongitudinalMpc(dt=dt)
     LongitudinalPlannerSP.__init__(self, self.CP, CP_SP, self.mpc)
     self.fcw = False
@@ -110,16 +113,41 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     return on, frac, lat, lat_only
 
   @staticmethod
-  def _curve_speed() -> tuple[float, float, float] | None:
-    """(lat, cap, jerk) of the curve speed rule, None when it is off"""
+  def _curve_speed(CP_SP) -> tuple[float, float, float, float, float, bool] | None:
+    """(lat, cap, jerk, share, tol, steer) of the curve speed rule, None when it is off"""
     try:
-      on, lat, cap, jerk, problems = curve_speed_from_tune(Params().get(TUNE_PARAM_KEY))
+      on, lat, cap, jerk, share, tol, steer, problems = curve_speed_from_tune(Params().get(TUNE_PARAM_KEY))
     except Exception:  # a param that cannot be read: off (the rule is a test feature that only adds braking)
       cloudlog.exception("stock-like cruise: curve speed tune unreadable, off")
       return None
+    try:
+      # with neural network lateral control the steering controller does not use the speed table: then the rule does not either
+      if Params().get_bool("NeuralNetworkLateralControl") and CP_SP.neuralNetworkLateralControl.model.path not in (MOCK_MODEL_PATH, ''):
+        steer = False
+    except Exception:  # not readable: the rule stays on with its one fixed limit (it must not go off for this)
+      cloudlog.exception("stock-like cruise: curve speed, neural network lateral control unreadable, fixed limit")
+      steer = False
     if problems:
       cloudlog.error({"event": "stock-like cruise curve speed tune", "problems": problems})
-    return (lat, cap, jerk) if on else None
+    return (lat, cap, jerk, share, tol, steer) if on else None
+
+  def _update_steer_table(self, sm) -> None:
+    """hands the learned lateral acceleration factor by speed to the curve speed rule, built as the steering controller builds its table
+    (latcontrol_torque_ext.update_speed_dep_torque, under the conditions of controlsd_ext.run_ext)"""
+    if not sm.updated['lateralTorqueParameters'] or not sm.valid['lateralTorqueParameters']:
+      return  # (the controller also keeps its last table when a message is not valid)
+    speeds, factors = [], []
+    try:
+      tp = sm['lateralTorqueParameters']
+      centers, lafs, frictions, valid = (list(x) for x in (tp.speedBinCenters, tp.speedBinLatAccelFactors, tp.speedBinFrictions, tp.speedBinValid))
+      # (no learned node: the controller steers by the global factor at every speed; the rule then keeps its one fixed limit, without allowance)
+      if tp.useParams and any(valid) and len(centers) == len(lafs) == len(frictions) == len(valid):
+        cfg = get_speed_dep_config().get(self.CP.carFingerprint, {})
+        speeds, factors, _ = build_speed_dep_bp(centers, lafs, frictions, valid, cfg.get('laf_bp'), cfg.get('friction_bp'),
+                                                tp.latAccelFactorFiltered, tp.frictionCoefficientFiltered)
+    except Exception:  # the car must drive: no table, the rule uses its one fixed limit (and logs the change)
+      speeds, factors = [], []
+    self.curve_rule.set_steer_table(speeds, factors)
 
   def update(self, sm):
     LongitudinalPlannerSP.update(self, sm)
@@ -247,6 +275,8 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
                                                lead.aLeadK)
       self.urgency = urgency
       output_a_target = lower_request(output_a_target, hard2, urgency)
+    if self.curve_rule is not None and self.curve_rule.steer:
+      self._update_steer_table(sm)
     if self.curve_rule is not None and not reset_state:
       # controller 4, the curve speed rule: last, as min(the request above, the rule's request), so it only lowers the final request of this frame;
       # mpc.source and the stop flags stay as they are. The driver's accelerator resets it (as for the stop rule)
