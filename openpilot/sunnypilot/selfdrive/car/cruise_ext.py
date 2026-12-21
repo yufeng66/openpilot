@@ -4,6 +4,7 @@ Copyright (c) 2021-, Haibin Wen, sunnypilot, and a number of other contributors.
 This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
+import math
 import numpy as np
 
 from openpilot.cereal import custom
@@ -78,6 +79,9 @@ class VCruiseHelperSP:
     self.engage_intent: str | None = None
     self.engage_intent_frame = 0
     self.is_metric_last = False
+    self.cluster_speed: float | None = None  # the cluster's own speed of this step, in the cluster's unit (update_cluster_speed)
+    self.cluster_is_metric = False
+    self.engage_v_cruise: float | None = None  # km/h: the car's set speed rule at the step of engage_intent (None: not available)
 
     # Speed Limit Assist
     self.sla_state = SpeedLimitAssistState.disabled
@@ -108,17 +112,50 @@ class VCruiseHelperSP:
     for b in CS.buttonEvents:
       if b.type in (ButtonType.accelCruise, ButtonType.cancel) and not b.pressed:
         self.engage_intent, self.engage_intent_frame = INTENT_RESUME, self.button_frame
+        self.engage_v_cruise = self._cluster_v_cruise()
       elif (b.type == ButtonType.decelCruise and not b.pressed) or (b.type == ButtonType.mainCruise and b.pressed):
         self.engage_intent, self.engage_intent_frame = INTENT_SET, self.button_frame
+        self.engage_v_cruise = self._cluster_v_cruise()
+
+  def update_cluster_speed(self, car_state) -> None:
+    """card, every step before update_v_cruise: the cluster's own speed from the car interface's CarState (the Hyundai blended car
+    under openpilot long: stock_acc_chassis[2] = CLU11 CF_Clu_Vanz + CF_Clu_VanzDecimal, decoded in the update() that makes the
+    button events, unit = CarState.is_metric). None on other cars, or when the value is missing or not finite."""
+    self.cluster_speed = None
+    if not (self.stock_cruise_buttons and self.stock_buttons_cluster_speed):
+      return
+    try:
+      v = float(car_state.stock_acc_chassis[2])
+    except (AttributeError, TypeError, IndexError, ValueError):
+      return
+    if math.isfinite(v) and v >= 0.:
+      self.cluster_speed = v
+      self.cluster_is_metric = bool(getattr(car_state, "is_metric", False))
+
+  def _cluster_v_cruise(self) -> float | None:
+    """The car's own set speed rule (log study of 12-21, 85 of 85 engagements): the cluster speed of the button's edge, rounded
+    half up, at least 20 mph (metric cluster: 30 km/h, untested). In km/h; None without a cluster speed."""
+    if self.cluster_speed is None:
+      return None
+    v_set = math.floor(self.cluster_speed + 0.5)
+    if self.cluster_is_metric:
+      v_cruise = max(v_set, STOCK_BUTTONS_MIN_KPH)
+    else:
+      v_cruise = max(v_set, STOCK_BUTTONS_MIN_MPH) * CV.MPH_TO_KPH
+    return float(np.clip(round(v_cruise, 1), V_CRUISE_MIN, V_CRUISE_MAX))
 
   def stock_buttons_v_cruise(self, CS: car.CarState, v_cruise_initialized: bool, v_cruise_kph_last: float) -> float | None:
     """The set speed of an engagement by a recent engage button (None: no such button, use the usual logic). Resume: the stored
-    speed, or the current speed when none is stored. Set (main, "-"): the current speed."""
+    speed, or the current speed when none is stored. Set (main, "-"): the current speed (the cluster speed of the button's edge
+    when the card has it, see _cluster_v_cruise)."""
     if not self.stock_cruise_buttons or self.engage_intent is None or self.button_frame - self.engage_intent_frame > ENGAGE_INTENT_FRAMES:
       return None
     intent, self.engage_intent = self.engage_intent, None
+    v_cruise_edge, self.engage_v_cruise = self.engage_v_cruise, None
     if intent == INTENT_RESUME and v_cruise_initialized:
       return v_cruise_kph_last
+    if v_cruise_edge is not None:
+      return v_cruise_edge
 
     v_ego = CS.vEgoCluster if self.stock_buttons_cluster_speed else CS.vEgo
     if self.is_metric_last:
