@@ -20,11 +20,13 @@ from openpilot.selfdrive.car.cruise import V_CRUISE_MAX, V_CRUISE_UNSET
 from openpilot.common.swaglog import cloudlog
 
 from openpilot.sunnypilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlannerSP
+from openpilot.sunnypilot.selfdrive.controls.lib.stock_acc_curve_speed import StockAccCurveSpeed
 from openpilot.sunnypilot.selfdrive.controls.lib.stock_acc_model_gate import StockAccModelGate, pred_lat_accel
 from openpilot.sunnypilot.selfdrive.controls.lib.stock_acc_stop_target import StockAccStopTarget
 from openpilot.sunnypilot.selfdrive.controls.lib.stock_acc_urgency import StockAccUrgency, lower_request
 from opendbc.sunnypilot.car.hyundai.stock_acc import TUNE_PARAM_KEY, stock_like_acc_enabled, stock_like_acc_model
-from opendbc.sunnypilot.car.hyundai.stock_acc.params import CURVE_DROP_FRAC, CURVE_DROP_LAT, curve_drop_from_tune, planner_switches_from_tune, urgent_from_tune
+from opendbc.sunnypilot.car.hyundai.stock_acc.params import CURVE_DROP_FRAC, CURVE_DROP_LAT, curve_drop_from_tune, curve_speed_from_tune, \
+                                                         planner_switches_from_tune, urgent_from_tune
 
 J_CRUISE_VALS = [1.6, 1.2, 0.8, 0.6]
 J_CRUISE_BP = [0., 10.0, 25., 40.]
@@ -60,6 +62,10 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     # {"early_brake": false} (read once, at start); one module for both, none when both are off
     stop_target, early_brake = self._stop_switches() if self.stock_like_acc_model else (False, False)
     self.stop_rule = StockAccStopTarget(dt, stop_target=stop_target, early_brake=early_brake) if stop_target or early_brake else None
+    # controller 4's curve speed rule (stock_acc_curve_speed.py, a last resort): off unless the live tune says {"curve_speed": true} (read once, at
+    # start); none when off, so the planner is what it was
+    curve_speed = self._curve_speed() if self.stock_like_acc_model else None
+    self.curve_rule = StockAccCurveSpeed(*curve_speed, dt=dt) if curve_speed is not None else None
     self.mpc = LongitudinalMpc(dt=dt)
     LongitudinalPlannerSP.__init__(self, self.CP, CP_SP, self.mpc)
     self.fcw = False
@@ -103,6 +109,18 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
       cloudlog.error({"event": "stock-like cruise model gate tune", "problems": problems})
     return on, frac, lat, lat_only
 
+  @staticmethod
+  def _curve_speed() -> tuple[float, float, float] | None:
+    """(lat, cap, jerk) of the curve speed rule, None when it is off"""
+    try:
+      on, lat, cap, jerk, problems = curve_speed_from_tune(Params().get(TUNE_PARAM_KEY))
+    except Exception:  # a param that cannot be read: off (the rule is a test feature that only adds braking)
+      cloudlog.exception("stock-like cruise: curve speed tune unreadable, off")
+      return None
+    if problems:
+      cloudlog.error({"event": "stock-like cruise curve speed tune", "problems": problems})
+    return (lat, cap, jerk) if on else None
+
   def update(self, sm):
     LongitudinalPlannerSP.update(self, sm)
 
@@ -135,6 +153,8 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
         self.urgent_rule.reset()
       if self.stop_rule is not None:
         self.stop_rule.reset()
+      if self.curve_rule is not None:
+        self.curve_rule.reset()
 
     # Prevent divergence, smooth in current v_ego
     self.v_desired_filter.x = max(0.0, self.v_desired_filter.update(v_ego))
@@ -177,6 +197,7 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     self.a_cruise = get_cruise_accel(v_cruise, self.v_desired_filter.x, self.a_cruise, prev_output_a_target, self.dt, a_cruise_min)
     cruise_should_stop = should_stop(v_ego, self.a_cruise)
 
+    pred_lat = math.nan
     if self.model_gate is not None:
       # controller 4: no accel boost on the model's request (the curve offset stays). The gate's curve drop trigger reads the lateral
       # acceleration that the model's path predicts (CurveSpeed's formula, its own copy: it works also when Smart Cruise Control Vision
@@ -226,6 +247,14 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
                                                lead.aLeadK)
       self.urgency = urgency
       output_a_target = lower_request(output_a_target, hard2, urgency)
+    if self.curve_rule is not None and not reset_state:
+      # controller 4, the curve speed rule: last, as min(the request above, the rule's request), so it only lowers the final request of this frame;
+      # mpc.source and the stop flags stay as they are. The driver's accelerator resets it (as for the stop rule)
+      if sm['carControl'].cruiseControl.override or sm['carState'].gasPressed:
+        self.curve_rule.reset()
+      else:
+        output_a_target = self.curve_rule.update(sm['modelV2'], sm['vehicleParameters'].roll, v_ego, sm['carState'].aEgo, float(output_a_target),
+                                                 pred_lat)
     self.output_should_stop = any(should_stop for _, _, should_stop in (stop_candidates + stop_candidates_extra if self.stock_like_acc_model else candidates))
     self.output_a_target = np.clip(output_a_target, ACCEL_MIN, ACCEL_MAX)
 

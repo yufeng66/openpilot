@@ -6,6 +6,7 @@ no accel boost) joins only while the model gate (stock_acc_model_gate.py) is ope
 slow-down (driver monitoring) the cruise law brakes in both states. The lead optimizer is a fake here (its solver needs a build), so the
 test sets its candidate directly.
 """
+import copy
 import sys
 import types
 import unittest
@@ -651,6 +652,97 @@ class TestCurveDrop(unittest.TestCase):
     for mode in (0, 1):
       self.assertIsNone(self.planner(mode=mode).model_gate)
 
+
+class TestCurveSpeedRule(unittest.TestCase):
+  """controller 4's curve speed rule (stock_acc_curve_speed.py): off unless the live tune says {"curve_speed": true}; it only lowers the request"""
+
+  def planner(self, tune=None, **patch):
+    with mock.patch.object(lp, 'Params', **patch) as P:
+      P.return_value.get.return_value = tune
+      return planner(3)
+
+  @staticmethod
+  def sharp_sm(v=20.0, yaw_rate=0.12, t_curve=3.0, **kw):
+    """a curve from t_curve on at yaw_rate (k = 0.006 at 20 m/s: 1.8 m/s^2 allows 17.3 m/s); the plan stays at v, so the gate stays closed"""
+    sm = make_sm(v_ego=v, **kw)
+    sm['modelV2'].orientationRate.z = [yaw_rate if t >= t_curve else 0.0 for t in ModelConstants.T_IDXS]
+    return sm
+
+  def test_off_by_default_and_off_is_the_planner_of_today(self):
+    for tune in (None, '{"curve_speed": false}', '{"curve_speed_lat": 1.5}'):
+      with self.subTest(tune=tune):
+        p, q = self.planner(tune), self.planner(tune)
+        self.assertIsNone(p.curve_rule)
+        for k in range(60):
+          p.update(self.sharp_sm())
+          q.update(self.sharp_sm(yaw_rate=0.0))  # the curve changes nothing, frame for frame
+          self.assertEqual(p.output_a_target, q.output_a_target, k)
+          self.assertFalse(p.model_gate.on)
+
+  def test_on_it_lowers_the_request_before_the_curve(self):
+    p, q = self.planner('{"curve_speed": true}'), self.planner()
+    self.assertEqual((p.curve_rule.lat, p.curve_rule.cap, p.curve_rule.jerk), (1.8, 2.0, 1.0))
+    outs = []
+    for _ in range(40):
+      p.update(self.sharp_sm())
+      q.update(self.sharp_sm())
+      outs.append((p.output_a_target, q.output_a_target))
+      self.assertEqual(p.mpc.source, q.mpc.source)
+      self.assertEqual(p.output_should_stop, q.output_should_stop)
+    self.assertTrue(p.curve_rule.active)
+    self.assertEqual([a for a, _ in outs[:4]], [b for _, b in outs[:4]])  # 0.25 s to start
+    self.assertLess(outs[-1][0], outs[-1][1] - 0.5)
+    self.assertLess(outs[-1][0], 0.0)
+    self.assertLessEqual(max(abs(d) for d in np.diff([a for a, _ in outs[4:]])), 0.05 + 1e-6)  # the jerk limit
+
+  def test_the_tune_values_and_an_unreadable_param(self):
+    p = self.planner('{"curve_speed": true, "curve_speed_lat": 2.0, "curve_speed_cap": 9, "curve_speed_jerk": 0.5}')
+    self.assertEqual((p.curve_rule.lat, p.curve_rule.cap, p.curve_rule.jerk), (2.0, 2.5, 0.5))
+    self.assertIsNone(self.planner(side_effect=RuntimeError("no params")).curve_rule)
+
+  def test_reset_and_the_accelerator_reset_it(self):
+    for how in ('reset', 'gas', 'override'):
+      with self.subTest(how=how):
+        p = self.planner('{"curve_speed": true}')
+        for _ in range(20):
+          p.update(self.sharp_sm())
+        self.assertTrue(p.curve_rule.active)
+        sm = self.sharp_sm()
+        if how == 'reset':
+          sm['controlsState'].longControlState = 'off'
+        elif how == 'gas':
+          sm['carState'].gasPressed = True
+        else:
+          sm['carControl'].cruiseControl.override = True
+        p.update(sm)
+        self.assertFalse(p.curve_rule.active)
+
+  def test_never_above_the_request_without_it(self):
+    # random frames with the stop rule and the urgent rule at work (hard plans, stop plans, leads): on every frame, the final request with the rule
+    # is never above the request that the same planner (same state) gives without it. (Across frames the planner's own state follows its output:
+    # a lower output lowers v_desired_filter, which can raise the cruise law's next request by a little; that is not this frame's choice.)
+    rng = np.random.default_rng(1)
+    active = 0
+    for case in range(6):
+      p = self.planner('{"curve_speed": true}')
+      for k in range(150):
+        v = float(rng.uniform(8, 30))
+        kw = {'v': v, 'yaw_rate': float(rng.choice([0.0, 0.05, 0.12, 0.3])), 't_curve': float(rng.uniform(0, 5)), 'a_e2e': float(rng.uniform(-2, 1)),
+              'a_ego': float(rng.uniform(-2, 1))}
+        if rng.random() < 0.3:
+          kw['plan_a'] = hard_plan(float(rng.uniform(-4, -1)))
+        if rng.random() < 0.3:
+          kw['plan_v'] = stop_plan(v)
+        if rng.random() < 0.3:
+          kw['lead'] = {'present': True, 'dRel': float(rng.uniform(5, 80)), 'vRel': float(rng.uniform(-10, 2)), 'vLead': v, 'aLeadK': 0.0}
+        q = copy.deepcopy(p)
+        q.curve_rule = None
+        p.update(self.sharp_sm(**kw))
+        q.update(self.sharp_sm(**kw))
+        self.assertLessEqual(p.output_a_target, q.output_a_target, (case, k))
+        self.assertEqual((p.output_should_stop, p.mpc.source, p.urgency), (q.output_should_stop, q.mpc.source, q.urgency))
+        active += p.curve_rule.active
+    self.assertGreater(active, 100)
 
 if __name__ == "__main__":
   unittest.main()
