@@ -19,19 +19,24 @@ SECTOR_SIZES = [0x4000] * 4 + [0x10000] + [0x20000] * 11
 
 
 def _is_rivian() -> bool:
-  params = Params()
+  # fork (pal23sp): a stored value that cannot be read (left in the params store by another fork) counts as "not a Rivian".
+  # Without the guard the error left pandad's start loop before the panda flash, on every try: the panda never connected.
+  try:
+    params = Params()
 
-  # check fixed fingerprint
-  if bundle := params.get("CarPlatformBundle"):
-    if bundle.get("brand") == "rivian":
-      return True
+    # check fixed fingerprint
+    if bundle := params.get("CarPlatformBundle"):
+      if bundle.get("brand") == "rivian":
+        return True
 
-  # check cached fingerprint
-  CP_bytes = params.get("CarParamsPersistent")
-  if CP_bytes is not None:
-    CP = messaging.log_from_bytes(CP_bytes, car.CarParams)
-    if CP.brand == "rivian":
-      return True
+    # check cached fingerprint
+    CP_bytes = params.get("CarParamsPersistent")
+    if CP_bytes is not None:
+      CP = messaging.log_from_bytes(CP_bytes, car.CarParams)
+      if CP.brand == "rivian":
+        return True
+  except Exception:
+    cloudlog.exception("rivian_long_flasher: stored car params cannot be read, treated as not a Rivian")
 
   return False
 
