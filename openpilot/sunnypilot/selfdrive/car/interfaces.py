@@ -111,6 +111,7 @@ def initialize_params(params) -> list[dict[str, Any]]:
   keys.extend([
     "HyundaiLongitudinalTuning",
     "HyundaiStockLikeAcc",
+    "StockCruiseButtons",  # fork (pal23sp): cruise buttons like the car's own cruise (blended car under openpilot longitudinal)
   ])
   # the live tuning belongs to the tuned controllers (modes 2 and 3) only: the stock copy (mode 1) never gets it
   if int(params.get("HyundaiStockLikeAcc", return_default=True) or 0) in (2, 3):

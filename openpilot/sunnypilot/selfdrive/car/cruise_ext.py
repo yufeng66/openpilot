@@ -9,6 +9,8 @@ import numpy as np
 from openpilot.cereal import custom
 from opendbc.car.structs import car
 from opendbc.car import structs
+from opendbc.sunnypilot.car.hyundai.stock_acc import stock_like_acc_enabled
+from opendbc.sunnypilot.car.hyundai.values import HyundaiFlagsSP
 from openpilot.common.constants import CV
 from openpilot.common.params import Params
 from openpilot.sunnypilot.selfdrive.car.intelligent_cruise_button_management.helpers import get_minimum_set_speed
@@ -30,6 +32,14 @@ V_CRUISE_UNSET = 255
 # DEFAULT_LONG_PRESS_FRAMES must equal CRUISE_LONG_PRESS of selfdrive/car/cruise.py (a test checks it).
 DEFAULT_LONG_PRESS_FRAMES = 50
 STOCK_LONG_PRESS_FRAMES = 100
+
+# fork (pal23sp): set speed at an engagement with the cruise buttons like the car's own cruise (HyundaiFlagsSP.STOCK_CRUISE_BUTTONS).
+# The car sets the speedometer speed, at least 20 mph (metric cluster: 30 km/h), and resumes the stored speed on pause/resume.
+STOCK_BUTTONS_MIN_MPH = 20
+STOCK_BUTTONS_MIN_KPH = 30
+ENGAGE_INTENT_FRAMES = 30  # card frames (0.3 s): an engage button seen this recently chooses the set speed of the engagement
+INTENT_RESUME = "resume"
+INTENT_SET = "set"
 
 
 def update_manual_button_timers(CS: car.CarState, button_timers: dict[car.CarState.ButtonEvent.Type, int]) -> None:
@@ -61,6 +71,14 @@ class VCruiseHelperSP:
 
     self.enable_button_timers = CRUISE_BUTTON_TIMER
 
+    # stock-like cruise buttons (fixed for the drive by the car's flags)
+    self.stock_cruise_buttons = CP.brand == "hyundai" and bool(CP_SP.flags & HyundaiFlagsSP.STOCK_CRUISE_BUTTONS)
+    self.stock_buttons_cluster_speed = stock_like_acc_enabled(CP, CP_SP)  # its law compares the set speed with the speedometer
+    self.button_frame = 0
+    self.engage_intent: str | None = None
+    self.engage_intent_frame = 0
+    self.is_metric_last = False
+
     # Speed Limit Assist
     self.sla_state = SpeedLimitAssistState.disabled
     self.prev_sla_state = SpeedLimitAssistState.disabled
@@ -79,6 +97,35 @@ class VCruiseHelperSP:
 
   def _read_long_press_frames(self) -> int:
     return STOCK_LONG_PRESS_FRAMES if self.params.get_bool("StockCruiseButtonTiming") else DEFAULT_LONG_PRESS_FRAMES
+
+  def update_engage_intent(self, CS: car.CarState, is_metric: bool) -> None:
+    """Every card step: remember the last engage button and its frame. The card initializes the set speed from the previous
+    carState on the step the engagement arrives; when carControl comes a step late, that carState no longer holds the button."""
+    self.button_frame += 1
+    self.is_metric_last = is_metric
+    if not self.stock_cruise_buttons:
+      return
+    for b in CS.buttonEvents:
+      if b.type in (ButtonType.accelCruise, ButtonType.cancel) and not b.pressed:
+        self.engage_intent, self.engage_intent_frame = INTENT_RESUME, self.button_frame
+      elif (b.type == ButtonType.decelCruise and not b.pressed) or (b.type == ButtonType.mainCruise and b.pressed):
+        self.engage_intent, self.engage_intent_frame = INTENT_SET, self.button_frame
+
+  def stock_buttons_v_cruise(self, CS: car.CarState, v_cruise_initialized: bool, v_cruise_kph_last: float) -> float | None:
+    """The set speed of an engagement by a recent engage button (None: no such button, use the usual logic). Resume: the stored
+    speed, or the current speed when none is stored. Set (main, "-"): the current speed."""
+    if not self.stock_cruise_buttons or self.engage_intent is None or self.button_frame - self.engage_intent_frame > ENGAGE_INTENT_FRAMES:
+      return None
+    intent, self.engage_intent = self.engage_intent, None
+    if intent == INTENT_RESUME and v_cruise_initialized:
+      return v_cruise_kph_last
+
+    v_ego = CS.vEgoCluster if self.stock_buttons_cluster_speed else CS.vEgo
+    if self.is_metric_last:
+      v_cruise = max(round(v_ego * CV.MS_TO_KPH), STOCK_BUTTONS_MIN_KPH)
+    else:
+      v_cruise = max(round(v_ego * CV.MS_TO_MPH), STOCK_BUTTONS_MIN_MPH) * CV.MPH_TO_KPH
+    return float(np.clip(round(v_cruise, 1), V_CRUISE_MIN, V_CRUISE_MAX))
 
   def update_v_cruise_delta(self, long_press: bool, v_cruise_delta: float) -> tuple[bool, float]:
     if not self.custom_acc_enabled:

@@ -34,6 +34,7 @@ from openpilot.sunnypilot.selfdrive.car.intelligent_cruise_button_management.con
 from openpilot.sunnypilot.selfdrive.selfdrived.button_state_tracker import ButtonStateTracker
 from openpilot.sunnypilot.selfdrive.selfdrived.distance_bar import DistanceBar
 from openpilot.sunnypilot.selfdrive.selfdrived.events import EventsSP
+from openpilot.sunnypilot.selfdrive.selfdrived.stock_cruise_buttons import StockCruiseButtons
 
 REPLAY = "REPLAY" in os.environ
 SIMULATION = "SIMULATION" in os.environ
@@ -188,6 +189,7 @@ class SelfdriveD:
     self.car_events_sp = CarSpecificEventsSP(self.CP, self.CP_SP)
 
     self.button_state_tracker = ButtonStateTracker()
+    self.stock_cruise_buttons = StockCruiseButtons(self.CP, self.CP_SP)
 
   def update_events(self, CS):
     """Compute onroadEvents from carState"""
@@ -287,6 +289,9 @@ class SelfdriveD:
     if CS.canValid:
       car_events = self.car_events.update(CS, self.CS_prev, self.sm['carControl']).to_msg()
       self.events.add_from_msg(car_events)
+      # fork (pal23sp): cruise buttons like the car's own cruise (only with the flag)
+      self.stock_cruise_buttons.update(CS, self.CS_prev, self.events, self.events_sp, self.enabled,
+                                       self.mads.enabled_toggle and self.mads.main_enabled_toggle)
 
       car_events_sp = self.car_events_sp.update(CS, self.events).to_msg()
       self.events_sp.add_from_msg(car_events_sp)

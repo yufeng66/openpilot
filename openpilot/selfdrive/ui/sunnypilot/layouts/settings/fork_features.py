@@ -90,6 +90,16 @@ class ForkFeaturesLayout(Widget):
                              "(openpilot default: 0.5 s)."),
     )
 
+    # Cruise: main, pause/resume and the set speed at engagement like the car's own cruise (blended Hyundai under openpilot long; read by
+    # card, the panda and selfdrived at the drive start)
+    self._stock_cruise_buttons_toggle = toggle_item_sp(
+      param="StockCruiseButtons",
+      title=lambda: tr("Cruise buttons like the car"),
+      description=lambda: tr("Under sunnypilot Longitudinal Control the main button engages at once and the pause/resume button pauses " +
+                             "and resumes at the stored speed, like the car's own cruise. Engaging sets the speedometer speed, at least " +
+                             "20 mph. Off: engage with + or - only. Hyundai CAN/CAN-FD blended cars. Applies at the next drive."),
+    )
+
     # Steering: moved from Steering -> Customize Torque Params
     self._speed_dep_toggle = toggle_item_sp(
       param="SpeedDependentTorqueToggle",
@@ -136,6 +146,7 @@ class ForkFeaturesLayout(Widget):
       SectionHeader(lambda: tr("Cruise")),
       self._stock_like_acc_setting,
       self._stock_button_timing_toggle,
+      self._stock_cruise_buttons_toggle,
       SectionHeader(lambda: tr("Steering")),
       SectionHint(lambda: tr("Turn on Enforce Torque Lateral Control and Self-Tune in Steering to use these settings."),
                   visible=lambda: not self._torque_learner_available()),
@@ -198,6 +209,7 @@ class ForkFeaturesLayout(Widget):
   def _update_state(self):
     super()._update_state()
     self._update_stock_like_acc()
+    self._stock_cruise_buttons_toggle.action_item.set_enabled(ui_state.is_offroad())  # read at the drive start
     learner_available = self._torque_learner_available()
     speed_dep_on = self._params.get_bool("SpeedDependentTorqueToggle")
     # displayed state follows the params (ui_state clears them when a prerequisite turns off)
@@ -223,6 +235,7 @@ class ForkFeaturesLayout(Widget):
     # mirror changes made elsewhere (sunnylink, ui_state clearing a parent setting)
     self._stock_like_acc_setting.action_item.set_selected_button(self._stock_like_acc_mode())
     self._stock_button_timing_toggle.action_item.set_state(self._params.get_bool("StockCruiseButtonTiming"))
+    self._stock_cruise_buttons_toggle.action_item.set_state(self._params.get_bool("StockCruiseButtons"))
     self._speed_dep_toggle.action_item.set_state(self._params.get_bool("SpeedDependentTorqueToggle"))
     self._moment_learner_toggle.action_item.set_state(self._params.get_bool("SpeedDependentTorqueMomentToggle"))
     self._draw_radar_tracks_toggle.action_item.set_state(self._params.get_bool("DrawRadarTracks"))
