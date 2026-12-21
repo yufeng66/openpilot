@@ -140,7 +140,6 @@ class StockAccStopTarget:
     self._lead_off = 0
     self._a_mod = math.inf  # the module's request (rate limited); inf = not active
     self._dwell = 0
-    self._on_frames = 0
     self.remaining = 0.0
     self.out.a_req = math.inf
     self.out.should_stop = False
@@ -269,8 +268,6 @@ class StockAccStopTarget:
     else:
       self._a_mod = math.inf
 
-    if self.state in (EARLY, TRUST, STOP, RELEASE):
-      self._on_frames += 1
     out.a_req = self._a_mod if (self.state in (TRUST, STOP, RELEASE) or (self.state == EARLY and self.early_brake)) else math.inf
     out.should_stop = self.state == STOP
     out.state = self.state
@@ -351,7 +348,6 @@ class StockAccStopTarget:
       self.x_goal = None
     if state == RELEASE:  # from the early braking the brake comes off at the early rise rate, from the target at the release rate
       self._rel_rate = self.p.ju if old == EARLY else self.p.ju_rel
-    self._on_frames = 0
     cloudlog.info({"event": "stock-like cruise stop target", "from": old, "to": state, "v_ego": round(v, 2)})
 
   def _edge(self, state: int, v: float) -> None:
