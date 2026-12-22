@@ -801,5 +801,30 @@ class TestMoreCases(unittest.TestCase):
     self.assertEqual(len(m._raw), 1)
 
 
+class TestSlowedByAGlide(unittest.TestCase):
+  """v_short: how much slower a glide has made the car; it counts only in the arming test of rule H"""
+
+  def test_it_widens_the_arming_only(self):
+    for v, short, armed in ((5.5, 0.0, False), (5.5, 0.4, False), (5.5, 0.6, True), (4.5, 1.6, True), (18.5, 1.0, False), (17.9, 1.0, True)):
+      m = StockAccStopTarget(DT)
+      for _ in range(4):
+        out = m.update(v, *plan_stop(v, 30.0), False, 0.0, 0.0, False, v_short=short)
+      self.assertEqual(out.state == S.EARLY, armed, (v, short))
+    m = StockAccStopTarget(DT)
+    for _ in range(4):
+      m.update(5.5, *plan_stop(5.5, 30.0), True, 50.0, 0.0, False, v_short=2.0)  # a lead still blocks it
+    self.assertEqual(m.state, S.IDLE)
+
+  def test_no_or_a_bad_value_is_the_module_without_it(self):
+    for v0, xs in ((12.0, 50.0), (7.0, 30.0), (6.2, 60.0), (5.8, 30.0)):
+      logs = []
+      for kw in ({}, {'v_short': 0.0}, {'v_short': -2.0}, {'v_short': INF}, {'v_short': math.nan}):
+        c = ClosedLoop(v0, xs)
+        c.m.update = lambda *a, u=c.m.update, kw=kw: u(*a, **kw)
+        logs.append(c.run(12.0).log)
+      for log in logs[1:]:
+        self.assertEqual(log, logs[0])
+
+
 if __name__ == '__main__':
   unittest.main()

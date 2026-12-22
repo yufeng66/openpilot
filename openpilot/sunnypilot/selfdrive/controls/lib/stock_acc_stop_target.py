@@ -164,10 +164,11 @@ class StockAccStopTarget:
     return float(low), T_IDXS[q], float(pos)
 
   def update(self, v_ego: float, plan_pos, plan_v, lead_present: bool, lead_d: float, a_base: float, model_stop: bool,
-             override: bool = False) -> StopTargetOut:
+             override: bool = False, v_short: float = 0.0) -> StopTargetOut:
     """v_ego: carState.vEgo; plan_pos, plan_v: modelV2.position.x and velocity.x (33 values); lead_present, lead_d: radarState.leadOne.present and
     dRel; a_base: the planner's own request before this module (the lowest of its candidates); model_stop: the model's own shouldStop (only counts
-    while the planner's model gate is open: the caller says so); override: the driver is on the pedals (the module resets).
+    while the planner's model gate is open: the caller says so); override: the driver is on the pedals (the module resets); v_short: m/s, how much
+    slower the car is because of a glide (StockAccGlide.short), counted only in the arming test of rule H.
     Returns the output object (a_req = inf: no opinion). Never raises on bad numbers: a frame that is not usable has no trigger and no reading."""
     p, out = self.p, self.out
     if override or not (self.stop_target or self.early_brake):
@@ -224,7 +225,7 @@ class StockAccStopTarget:
 
     st = self.state
     if st == IDLE:
-      self._idle(plan, low, tq, v, lead)
+      self._idle(plan, low, tq, v, lead, v_short if math.isfinite(v_short) and v_short > 0.0 else 0.0)
     elif st == EARLY or st == TRUST:
       self._active(v, plan, low, tq, read_ok, lead)
     elif st == STOP:
@@ -283,9 +284,10 @@ class StockAccStopTarget:
     d = self.x_goal - self.p.margin - self.odo
     return v * v / (2.0 * max(d, self.p.d_min))
 
-  def _idle(self, plan, low, tq, v, lead) -> None:
+  def _idle(self, plan, low, tq, v, lead, v_short) -> None:
     p = self.p
-    trig = (plan is not None and not lead and p.v_arm_min < v <= p.v_arm_max and low < p.h_low and low < p.h_frac * v
+    v_arm = v + v_short  # the speed without the glide: a glide must not take the early braking away. The upper limit is on the real speed
+    trig = (plan is not None and not lead and p.v_arm_min < v_arm and v <= p.v_arm_max and low < p.h_low and low < p.h_frac * v_arm
             and p.t_min < tq < p.t_max)
     if trig:
       self._arm_count += 1

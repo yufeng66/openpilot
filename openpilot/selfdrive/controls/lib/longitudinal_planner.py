@@ -23,13 +23,14 @@ from openpilot.sunnypilot.selfdrive.controls.lib.longitudinal_planner import Lon
 from openpilot.sunnypilot.selfdrive.controls.lib.nnlc.helpers import MOCK_MODEL_PATH
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_dep_helpers import build_speed_dep_bp
 from openpilot.sunnypilot.selfdrive.controls.lib.stock_acc_curve_speed import StockAccCurveSpeed
+from openpilot.sunnypilot.selfdrive.controls.lib.stock_acc_glide import StockAccGlide
 from openpilot.sunnypilot.selfdrive.controls.lib.stock_acc_model_gate import StockAccModelGate, pred_lat_accel
 from openpilot.sunnypilot.selfdrive.controls.lib.stock_acc_stop_target import StockAccStopTarget
 from openpilot.sunnypilot.selfdrive.controls.lib.stock_acc_urgency import StockAccUrgency, StockAccUrgentRelease, lower_request
 from opendbc.sunnypilot.car.interfaces import get_speed_dep_config
 from opendbc.sunnypilot.car.hyundai.stock_acc import TUNE_PARAM_KEY, stock_like_acc_enabled, stock_like_acc_model
-from opendbc.sunnypilot.car.hyundai.stock_acc.params import CURVE_DROP_FRAC, CURVE_DROP_LAT, curve_drop_from_tune, curve_speed_from_tune, \
-                                                         planner_switches_from_tune, urgent_from_tune, urgent_release_from_tune
+from opendbc.sunnypilot.car.hyundai.stock_acc.params import CURVE_DROP_FRAC, CURVE_DROP_LAT, GLIDE_A, curve_drop_from_tune, curve_speed_from_tune, \
+                                                         glide_from_tune, planner_switches_from_tune, urgent_from_tune, urgent_release_from_tune
 
 J_CRUISE_VALS = [1.6, 1.2, 0.8, 0.6]
 J_CRUISE_BP = [0., 10.0, 25., 40.]
@@ -63,7 +64,7 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     self.urgent_rule = StockAccUrgency() if self.stock_like_acc_model and self._urgent_on() else None
     # the hold and the slow rise after it (StockAccUrgentRelease): on with the rule unless the live tune says {"urgent_release": false}
     self.urgent_release = StockAccUrgentRelease(dt) if self.urgent_rule is not None and self._urgent_release_on() else None
-    self.release_removed = 0.0  # m/s^2: what the hold took off the last request (the planner's state goes on without it)
+    self.release_removed = 0.0  # m/s^2: what the hold and the glide (below) took off the last request (the planner's state goes on without them)
     # controller 4's stop-point target and gentle early braking (stock_acc_stop_target.py): on unless the live tune says {"stop_target": false} /
     # {"early_brake": false} (read once, at start); one module for both, none when both are off
     stop_target, early_brake = self._stop_switches() if self.stock_like_acc_model else (False, False)
@@ -72,6 +73,9 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     # start); none when off, so the planner is what it was
     curve_speed = self._curve_speed(CP_SP) if self.stock_like_acc_model else None
     self.curve_rule = StockAccCurveSpeed(*curve_speed[:3], dt, *curve_speed[3:]) if curve_speed is not None else None
+    # controller 4's glide before a planned slowdown (stock_acc_glide.py): on unless the live tune says {"glide": false} (read once, at start)
+    glide_on, glide_level = self._glide_tune() if self.stock_like_acc_model else (False, GLIDE_A)
+    self.glide = StockAccGlide(glide_level, dt) if glide_on else None
     self.mpc = LongitudinalMpc(dt=dt)
     LongitudinalPlannerSP.__init__(self, self.CP, CP_SP, self.mpc)
     self.fcw = False
@@ -103,6 +107,14 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     except Exception:  # the car must drive: a param that cannot be read is the default (on)
       cloudlog.exception("stock-like cruise: urgent release switch unreadable, default on")
       return True
+
+  @staticmethod
+  def _glide_tune() -> tuple[bool, float]:
+    try:
+      return glide_from_tune(Params().get(TUNE_PARAM_KEY))
+    except Exception:  # the car must drive: a param that cannot be read is the default (on)
+      cloudlog.exception("stock-like cruise: glide tune unreadable, default on")
+      return True, GLIDE_A
 
   @staticmethod
   def _stop_switches() -> tuple[bool, bool]:
@@ -197,6 +209,8 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
         self.stop_rule.reset()
       if self.curve_rule is not None:
         self.curve_rule.reset()
+      if self.glide is not None:
+        self.glide.reset()
 
     # Prevent divergence, smooth in current v_ego
     self.v_desired_filter.x = max(0.0, self.v_desired_filter.update(v_ego))
@@ -205,7 +219,7 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     prev_accel_constraint = not (reset_state or sm['carState'].standstill)
 
     # Get new v_cruise and a_target from Smart Cruise Control and Speed Limit Assist
-    # the last request without the hold after urgent braking: the hold only lowers what is sent, no state or rule of the planner may see it
+    # the last request without the hold after urgent braking and the glide: they only lower what is sent, no state or rule of the planner may see them
     prev_output_a_target = self.output_a_target + self.release_removed  # the cruise law's lower bound, before update_targets reseeds it
     v_cruise, self.output_a_target = LongitudinalPlannerSP.update_targets(self, sm, self.v_desired_filter.x, prev_output_a_target, v_cruise)
 
@@ -276,7 +290,8 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
       # network stop hold). The model's own shouldStop counts only while the gate is open (as for the stop candidates above)
       lead = sm['radarState'].leadOne
       st = self.stop_rule.update(v_ego, sm['modelV2'].position.x, sm['modelV2'].velocity.x, lead.present, lead.dRel, output_a_target,
-                                 bool(output_should_stop_e2e and model_gate_on), bool(sm['carControl'].cruiseControl.override or sm['carState'].gasPressed))
+                                 bool(output_should_stop_e2e and model_gate_on), bool(sm['carControl'].cruiseControl.override or sm['carState'].gasPressed),
+                                 self.glide.short if self.glide is not None else 0.0)  # (of the last frame: how much slower the glide made the car)
       if st.a_req < output_a_target:
         output_a_target = st.a_req
       if st.should_stop:
@@ -306,10 +321,18 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
         output_a_target = self.curve_rule.update(sm['modelV2'], sm['vehicleParameters'].roll, v_ego, sm['carState'].aEgo, float(output_a_target),
                                                  pred_lat)
     self.output_should_stop = any(should_stop for _, _, should_stop in (stop_candidates + stop_candidates_extra if self.stock_like_acc_model else candidates))
-    self.output_a_target = np.clip(min(output_a_target, held), ACCEL_MIN, ACCEL_MAX)
+    glide = math.inf
+    if self.glide is not None and not reset_state:
+      # controller 4, the glide before a planned slowdown: the last minimum, kept aside like the hold (no rule above sees its request)
+      lead = sm['radarState'].leadOne
+      a_base = float(np.clip(min(output_a_target, held), ACCEL_MIN, ACCEL_MAX))
+      glide = self.glide.update(v_ego, model_gate_on, self.model_gate.trigger, sm['modelV2'].velocity.x, lead.present, lead.dRel, a_base,
+                                bool(sm['carControl'].cruiseControl.override or sm['carState'].gasPressed))
+    self.output_a_target = np.clip(min(output_a_target, held, glide), ACCEL_MIN, ACCEL_MAX)
 
-    # the speed state follows the request without the hold (a_prev is without it too): with the hold in it, the cruise law would ask for more later
-    self.release_removed = float(np.clip(output_a_target, ACCEL_MIN, ACCEL_MAX) - self.output_a_target) if held < output_a_target else 0.0
+    # the speed state follows the request without the hold and the glide (a_prev is without them too): with them in it, the cruise law would ask
+    # for more later
+    self.release_removed = float(np.clip(output_a_target, ACCEL_MIN, ACCEL_MAX) - self.output_a_target) if min(held, glide) < output_a_target else 0.0
     self.v_desired_filter.x = self.v_desired_filter.x + self.dt * (self.output_a_target + self.release_removed + a_prev) / 2.0
 
   def publish(self, sm, pm):

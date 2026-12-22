@@ -517,6 +517,110 @@ class TestUrgentRelease(unittest.TestCase):
       err.assert_not_called()
 
 
+class TestGlide(unittest.TestCase):
+  """the glide before a planned slowdown (StockAccGlide): on by default in mode 3, off with {"glide": false}"""
+
+  def planner(self, tune=None, mode=3):
+    with mock.patch.object(lp, 'Params') as params:
+      params.return_value.get.return_value = tune
+      p = planner(mode)
+    p.v_desired_filter.x = 12.0  # engaged at the car's speed
+    return p
+
+  def test_the_switch_and_the_level(self):
+    for tune, level in ((None, P.GLIDE_A), ('{"glide_a": 0.5}', 0.5), ('{"glide_a": 0.9}', P.GLIDE_A), ('{"glide": false}', None)):
+      p = self.planner(tune)
+      self.assertEqual(p.glide.level if p.glide is not None else None, level)
+    for mode in (0, 1):
+      self.assertIsNone(self.planner(mode=mode).glide)
+    with mock.patch.object(lp, 'Params', side_effect=RuntimeError("no params")):
+      self.assertEqual(planner(3).glide.level, P.GLIDE_A)
+
+  def approach(self, tune=None, short=True, gap=None, v0=8.5, xs=150.0, a_model=-0.2, late=30.0, v_low=2.6):
+    """a car (lag 0.5 s) drives to a stop place xs m ahead. The plan slows to a roll of v_low there and shows the stop only from `late` m on; the model
+    asks for a_model all along. gap (m, s): a flat plan for that time, from that distance on. Returns (stopped, speed at arming, gate closed)"""
+    p = self.planner(tune)
+    p.v_desired_filter.x = v = v0
+    x = a = 0.0
+    armed = gap_t = None
+    closed = False
+    for k in range(900):
+      left = xs - x
+      if gap is not None and gap_t is None and left <= gap[0]:
+        gap_t = k * 0.05
+      flat = gap_t is not None and k * 0.05 < gap_t + gap[1]
+      low = min(0.0 if left <= late else v_low, v)
+      b = max((v * v - low * low) / 2 / max(left, 0.5), 0.01)
+      t_low = (v - low) / b
+      braking = T_PLAN < t_low
+      vel = np.where(braking, v - b * T_PLAN, low)
+      pos = np.where(braking, v * T_PLAN - b * T_PLAN ** 2 / 2, left + low * (T_PLAN - t_low))
+      if flat or left <= 0:
+        vel, pos = np.full(len(T_PLAN), v), v * T_PLAN
+      sm = make_sm(v_ego=v, a_ego=a, a_e2e=a_model, v_cruise_kph=min(v0, v) * 3.6, plan_v=vel)
+      sm['modelV2'].position.x = pos.tolist()
+      if not short and p.glide is not None:
+        p.glide._clear_short()
+      p.update(sm)
+      closed |= flat and not p.model_gate.on
+      if armed is None and p.stop_target_state in (1.0, 2.0):
+        armed = v
+      a += (float(p.output_a_target) - a) * 0.1
+      v = max(v + a * 0.05, 0.0)
+      x += v * 0.05
+      if v < 0.02 or x > xs + 8:
+        break
+    return v < 0.3 and x < xs + 1, armed, closed
+
+  def test_a_glide_does_not_take_a_stop_away(self):
+    # the review of 12-22: the model already asks for a light braking, so the glide brings the car below the arming speed of the early braking (6 m/s)
+    # before the plan shows the stop
+    stopped, armed, _ = self.approach('{"glide": false}')
+    self.assertTrue(stopped and armed > 6.0)
+    stopped, armed, _ = self.approach()
+    self.assertTrue(stopped and armed < 6.0)
+    self.assertEqual(self.approach(short=False)[:2], (False, None))  # (the planner without glide.short: the stop is lost)
+
+  def test_nor_after_a_gap_in_the_plan(self):
+    kw = {'gap': (50.0, 2.0)}  # (the gate holds for 1.5 s, so it closes)
+    self.assertTrue(self.approach('{"glide": false}', **kw)[0])
+    stopped, armed, closed = self.approach(**kw)
+    self.assertTrue(stopped and closed and armed < 6.0)
+    self.assertEqual(self.approach(short=False, **kw)[:2], (False, None))
+
+  def test_never_above_the_planner_without_it_and_nothing_else_moves(self):
+    # each planner keeps its own state over all frames; the hold after urgent braking and the curve speed rule are at work too
+    lower = both = 0
+    for seed in range(4):
+      rng = np.random.default_rng(seed)
+      on, off = self.planner('{"curve_speed": true}'), self.planner('{"curve_speed": true, "glide": false}')
+      v, plan, hard, yaw = 12.0, 0, 0.0, 0.0
+      for k in range(600):
+        v = float(np.clip(v + rng.normal(0, 0.05), 5, 20))
+        plan = int(rng.integers(0, 3)) if rng.random() < 0.03 else plan  # flat / a stop / a deep slowdown that is not a stop
+        hard = float(rng.choice([0, 0, 0, -2.5])) if rng.random() < 0.1 else hard
+        yaw = float(rng.choice([0, 0, 0.2])) if rng.random() < 0.04 else yaw
+        gas, off_frame, lead = rng.random() < 0.003, rng.random() < 0.003, {'present': True, 'dRel': 50.0} if k % 200 > 170 else None
+        for p in (on, off):
+          sm = make_sm(v_ego=v, v_cruise_kph=45.0, a_e2e=float(-0.2 + 0.3 * np.sin(k / 15)), plan_v=(None, stop_plan(v), preference_plan(v, 0.3))[plan],
+                       plan_a=hard_plan(hard) if hard else None, lead=lead)
+          sm['modelV2'].orientationRate.z = [yaw if t >= 1.5 else 0.0 for t in ModelConstants.T_IDXS]
+          sm['carState'].gasPressed = bool(gas)
+          sm['controlsState'].longControlState = 'off' if off_frame else 'pid'
+          p.update(sm)
+        self.assertLessEqual(on.output_a_target, off.output_a_target + 1e-9)
+        self.assertAlmostEqual(on.output_a_target + on.release_removed, off.output_a_target + off.release_removed, delta=1e-9)
+        self.assertAlmostEqual(on.v_desired_filter.x, off.v_desired_filter.x, delta=1e-9)
+        self.assertEqual((on.output_should_stop, on.mpc.source, on.urgency, on.stop_target_state),
+                         (off.output_should_stop, off.mpc.source, off.urgency, off.stop_target_state))
+        if gas or off_frame:
+          self.assertEqual((on.glide.request, on.output_a_target), (np.inf, off.output_a_target))
+        lower += on.output_a_target < off.output_a_target - 0.05
+        both += on.glide.request < np.inf and off.release_removed > 0.0
+    self.assertGreater(lower, 50)
+    self.assertGreater(both, 5)
+
+
 class TestPlannerModes(unittest.TestCase):
   def tearDown(self):
     FakeMpc.a_mpc = 0.0
