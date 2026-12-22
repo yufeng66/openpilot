@@ -29,7 +29,7 @@ from openpilot.sunnypilot.selfdrive.controls.lib.stock_acc_urgency import StockA
 from opendbc.sunnypilot.car.interfaces import get_speed_dep_config
 from opendbc.sunnypilot.car.hyundai.stock_acc import TUNE_PARAM_KEY, stock_like_acc_enabled, stock_like_acc_model
 from opendbc.sunnypilot.car.hyundai.stock_acc.params import CURVE_DROP_FRAC, CURVE_DROP_LAT, curve_drop_from_tune, curve_speed_from_tune, \
-                                                         planner_switches_from_tune, urgent_from_tune, urgent_release_from_tune
+                                                         even_brake_from_tune, planner_switches_from_tune, urgent_from_tune, urgent_release_from_tune
 
 J_CRUISE_VALS = [1.6, 1.2, 0.8, 0.6]
 J_CRUISE_BP = [0., 10.0, 25., 40.]
@@ -65,9 +65,11 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     self.urgent_release = StockAccUrgentRelease(dt) if self.urgent_rule is not None and self._urgent_release_on() else None
     self.release_removed = 0.0  # m/s^2: what the hold took off the last request (the planner's state goes on without it)
     # controller 4's stop-point target and gentle early braking (stock_acc_stop_target.py): on unless the live tune says {"stop_target": false} /
-    # {"early_brake": false} (read once, at start); one module for both, none when both are off
+    # {"early_brake": false} (read once, at start); one module for both, none when both are off. Its even braking before a stop: on with both unless
+    # the live tune says {"even_brake": false}
     stop_target, early_brake = self._stop_switches() if self.stock_like_acc_model else (False, False)
-    self.stop_rule = StockAccStopTarget(dt, stop_target=stop_target, early_brake=early_brake) if stop_target or early_brake else None
+    self.stop_rule = StockAccStopTarget(dt, stop_target=stop_target, early_brake=early_brake, even_brake=self._even_brake_on()) \
+      if stop_target or early_brake else None
     # controller 4's curve speed rule (stock_acc_curve_speed.py, a last resort): off unless the live tune says {"curve_speed": true} (read once, at
     # start); none when off, so the planner is what it was
     curve_speed = self._curve_speed(CP_SP) if self.stock_like_acc_model else None
@@ -111,6 +113,14 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     except Exception:  # the car must drive: a param that cannot be read is the default (both on)
       cloudlog.exception("stock-like cruise: stop target switches unreadable, default on")
       return True, True
+
+  @staticmethod
+  def _even_brake_on() -> bool:
+    try:
+      return even_brake_from_tune(Params().get(TUNE_PARAM_KEY))
+    except Exception:  # the car must drive: a param that cannot be read is the default (on)
+      cloudlog.exception("stock-like cruise: even braking switch unreadable, default on")
+      return True
 
   @staticmethod
   def _curve_drop() -> tuple[bool, float, float, bool]:

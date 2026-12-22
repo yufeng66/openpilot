@@ -24,11 +24,24 @@ on the new minimum):
   3. STOP. From v < V_END the module reports should_stop, so LongControl enters 'stopping' and the car controller's network stop hold holds the car.
      The hold ends when the model's own shouldStop takes over, or STOP_DWELL_S after the stop, or on gas / a lead / a reset. The module never holds
      the car longer than that: the network's own decision (shouldStop, its request) decides the go as before.
+  5. EVEN BRAKING (switch "even_brake", 12-22). A second request next to the steps above; the module asks for the lower of the two. It only
+     adds braking; to the state changes of steps 1 to 4 it adds the approach context below. Why: step 1 stops at
+     A_EARLY although the need is known and higher, a plan that shows 2.5 to 4 m/s ahead of a sign arms nothing, and the target's formula gets steeper
+     at the end because the car answers late (study: untracked/c3x_logs_2026-12-22/design_stop/README.txt). Trigger: as rule H, but the plan's lowest
+     speed below EVEN_LOW, and the place of that lowest speed stands still on the ground (_place_stands). Request: -min(EVEN_CAP, need), need = the
+     constant deceleration that reaches the plan's lowest speed (0 when it is below H_LOW: a stop) at that place, less M and less EVEN_TAU x v. It stays
+     on in the target down to EVEN_V_OFF. Once it is on and the H_FRAC test fails (the car is near the plan's lowest speed), its request goes to 0 and
+     stays there: no braking of its own, but no acceleration toward the slow point.
+     The approach context: from the start of step 5 until EVEN_CTX_M after the last of step 5, EARLY and TRUST, rule H arms also below V_ARM_MIN and
+     without the H_FRAC test, and step 5 arms below V_ARM_MIN: a car that this step has slowed must still get the target when the
+     roll plan becomes a stop. A stop (also the network's own) ends it.
+     With the switch the target also brakes at least FLOOR_A2 below FLOOR_V2 (the car gives about 0.25 m/s^2 less than asked there: the crawl).
   4. DONE. After a stop the module is silent until the car has moved off (REARM_V): at a stop sign the network drives away after the stop as today.
 
 The numbers come from the study of 12-19/20 and the closed-loop what-if of this build (untracked/stockacc_build/stop_target/README.txt).
 Switches (live tune HyundaiStockAccTune, read at the planner's start, params.planner_switches_from_tune): "stop_target" (steps 2 to 4) and
-"early_brake" (step 1), both on for controller 4. Pure Python: the logger and math only, so the tests and the replay scripts can use it alone.
+"early_brake" (step 1), both on for controller 4; "even_brake" (step 5) works only with both on.
+Pure Python: the logger and math only, so the tests and the replay scripts can use it alone.
 """
 import math
 from dataclasses import dataclass
@@ -82,6 +95,17 @@ class StopTargetParams:
   r_far: float = 2.0         # m/s, X* may move farther away at this rate (nearer: at once)
   hold_s: float = 1.0        # s, a plan without a stop reading is held this long
   crawl_v: float = 1.0       # m/s, below this speed the target is held without a reading until the car has stopped (the plan has no stop point ahead any more)
+  # even braking (step 5)
+  even_cap: float = 1.2      # m/s^2, its deepest request
+  even_low: float = 4.0      # m/s, the plan's lowest speed below this ...
+  even_low_keep: float = 0.5  # ... and it stays on up to this much above
+  even_tau: float = 0.5      # s, it aims this long x the car's speed short of the target (the car's answer time): more braking early, less at the end
+  even_ctx_m: float = 30.0   # m, the approach context: this far after the last of step 5, EARLY and TRUST, rule H and step 5 arm also below v_arm_min
+  even_v_off: float = 3.0    # m/s, in the target it lets go below this speed
+  even_place_n: int = 20     # frames: the window of _place_stands
+  even_place_f: float = 0.5  # the place may move at most this share of the car's own speed
+  floor_a2: float = 0.6      # m/s^2, the least braking of the target ...
+  floor_v2: float = 1.2      # m/s, ... below this speed
   # the end
   v_end: float = 0.3         # m/s, the car is stopped below this: should_stop
   stop_a: float = 0.5        # m/s^2, the request while stopped (negative)
@@ -111,11 +135,13 @@ class StockAccStopTarget:
   """Call update() once per planner frame while controller 4 runs and the planner is engaged, reset() when it is not. Allocation: none per call
   but the output object (reused)."""
 
-  def __init__(self, dt: float = DT, stop_target: bool = True, early_brake: bool = True, params: StopTargetParams = DEFAULT):
+  def __init__(self, dt: float = DT, stop_target: bool = True, early_brake: bool = True, params: StopTargetParams = DEFAULT,
+               even_brake: bool = True):
     self.dt = dt
     self.p = params
     self.stop_target = bool(stop_target)
     self.early_brake = bool(early_brake)
+    self.even_brake = bool(even_brake and stop_target and early_brake)  # needs both: it is the same braking, spread better
     n = lambda s: max(1, round(s / dt))  # noqa: E731
     self.arm_n, self.rel_n, self.trust_n = n(params.arm_s), n(params.rel_s), n(params.trust_s)
     self.hold_n, self.lead_on_n, self.dwell_n = n(params.hold_s), n(params.lead_on_s), n(params.stop_dwell_s)
@@ -140,6 +166,12 @@ class StockAccStopTarget:
     self._lead_off = 0
     self._a_mod = math.inf  # the module's request (rate limited); inf = not active
     self._dwell = 0
+    self._even_on = False
+    self._even_count = 0
+    self._even_off = 0
+    self._a_even = math.inf  # the request of the even braking (rate limited); inf = none
+    self._ctx_until = 0.0    # m (odo): the approach context lasts until here
+    self._places = []        # the place of the plan's lowest speed in the ground frame, the last even_place_n frames
     self.remaining = 0.0
     self.out.a_req = math.inf
     self.out.should_stop = False
@@ -245,14 +277,17 @@ class StockAccStopTarget:
       a = p.cap if need is None else min(p.cap, need)
       if v < p.floor_v:
         a = max(a, p.floor_a)
+      end = self.even_brake and v < p.floor_v2
+      if end:
+        a = max(a, p.floor_a2)
       a_des = -a
-      if self._no_read > 0 and math.isfinite(self._a_mod):
+      if self._no_read > 0 and not end and math.isfinite(self._a_mod):
         a_des = max(a_des, self._a_mod)  # the plan shows no stop reading: the brake does not get deeper (a false stop plan of 0.4 s must not cost 1.5 m/s^2)
     elif self.state == STOP:
       a_des = -p.stop_a
     if self.state in (EARLY, TRUST, STOP):
       if not math.isfinite(self._a_mod):
-        self._a_mod = a_base  # the request starts at the planner's own and falls from there: no step
+        self._a_mod = min(a_base, self._a_even)  # the request starts at the planner's own (or step 5's, inf = none) and falls from there: no step
       jd = p.jd_early if self.state == EARLY else p.jd_trust
       if not math.isfinite(a_des):  # early braking switched off: follow the planner
         a_des = a_base
@@ -269,6 +304,9 @@ class StockAccStopTarget:
       self._a_mod = math.inf
 
     out.a_req = self._a_mod if (self.state in (TRUST, STOP, RELEASE) or (self.state == EARLY and self.early_brake)) else math.inf
+    if self.even_brake:
+      self._even(plan, low, tq, pos, v, lead, a_base)
+      out.a_req = min(out.a_req, self._a_even)
     out.should_stop = self.state == STOP
     out.state = self.state
     self.remaining = (self.x_goal - p.margin - self.odo) if (self.x_goal is not None and self.state in (EARLY, TRUST, STOP)) else 0.0
@@ -283,9 +321,69 @@ class StockAccStopTarget:
     d = self.x_goal - self.p.margin - self.odo
     return v * v / (2.0 * max(d, self.p.d_min))
 
+  def _place_stands(self, v: float) -> bool:
+    """the place of the plan's lowest speed stands on the ground (a stop line, a junction): the mean of the newer half of the window lies within
+    EVEN_PLACE_F of the car's travel from the mean of the older half. The end of a plan that only gets slower moves along with the car"""
+    n, x = self.p.even_place_n, self._places
+    h = n // 2
+    return len(x) == n and abs(sum(x[h:]) - sum(x[:h])) / h <= self.p.even_place_f * v * h * self.dt
+
+  def _even(self, plan, low, tq, pos, v, lead, a_base) -> None:
+    """step 5: sets self._a_even"""
+    p = self.p
+    need = None
+    if plan is not None:
+      self._places.append(self.odo + pos)
+      if len(self._places) > p.even_place_n:
+        del self._places[0]
+      if (not lead and low < p.even_low + (p.even_low_keep if self._even_on else 0.0) and p.t_min < tq < p.t_max and pos > p.read_min_pos
+          and (self._even_on or (low < p.h_frac * v and self._place_stands(v)))):
+        v_to, d = low, pos - p.margin
+        if low < p.h_low:  # a stop: to the target, from the same X* as the other steps
+          v_to = 0.0
+          d = d if self.x_goal is None else self.x_goal - p.margin - self.odo
+        need = max(v * v - v_to * v_to, 0.0) / (2.0 * max(d - p.even_tau * v, p.d_min))
+        if low >= p.h_frac * v:  # (only while on) near the plan's speed: no braking from here, the formula gets too steep close to the place
+          need = 0.0
+    ju = p.ju_trust if self.state == TRUST else self._rel_rate if self.state == RELEASE else p.ju  # (lets go as fast as the step that it goes with)
+    if not self._even_on:
+      ready = need is not None and (p.v_arm_min < v or self._ctx()) and v <= p.v_arm_max and self.state in (IDLE, EARLY, RELEASE)
+      self._even_count = self._even_count + 1 if ready else 0
+      if self._even_count >= self.arm_n:
+        self._even_set(True, v)
+        self._a_even = min(self._a_even, max(a_base, -p.even_cap))  # starts at the planner's own request (no step), never deeper than EVEN_CAP
+    else:
+      self._even_off = 0 if need is not None else self._even_off + 1
+      if (self._even_off >= self.rel_n or lead or v < p.v_end or self.state in (STOP, DONE) or (self.state == TRUST and v < p.even_v_off)):
+        self._even_set(False, v)
+    if self._even_on or (self._ctx() and self.state in (EARLY, TRUST)):
+      self._ctx_until = self.odo + p.even_ctx_m
+    if self._even_on:
+      if need is not None:  # (a frame without a reading: the request is held)
+        a_des = -min(p.even_cap, need)
+        self._a_even = max(a_des, self._a_even - p.jd_early * self.dt) if a_des < self._a_even else min(a_des, self._a_even + ju * self.dt)
+    elif self.state in (STOP, DONE):
+      self._a_even = math.inf
+    elif self._a_even < math.inf:  # let go: rises to the request that stands without it
+      self._a_even += ju * self.dt
+      if self._a_even >= min(a_base, self._a_mod):
+        self._a_even = math.inf
+    if v < p.v_end:  # a standstill ends the approach, also one that the network made alone
+      self._ctx_until = 0.0
+
+  def _ctx(self) -> bool:
+    """the approach context of step 5 (never with the switch off)"""
+    return self.even_brake and self.odo < self._ctx_until
+
+  def _even_set(self, on: bool, v: float) -> None:
+    self._even_on = on
+    self._even_count = self._even_off = 0
+    cloudlog.info({"event": "stock-like cruise even braking", "on": on, "v_ego": round(v, 2)})
+
   def _idle(self, plan, low, tq, v, lead) -> None:
     p = self.p
-    trig = (plan is not None and not lead and p.v_arm_min < v <= p.v_arm_max and low < p.h_low and low < p.h_frac * v
+    ctx = self._ctx()
+    trig = (plan is not None and not lead and (p.v_arm_min < v or ctx) and v <= p.v_arm_max and low < p.h_low and (low < p.h_frac * v or ctx)
             and p.t_min < tq < p.t_max)
     if trig:
       self._arm_count += 1
@@ -346,6 +444,8 @@ class StockAccStopTarget:
       self._a_mod = math.inf
     if state == DONE:
       self.x_goal = None
+    if state in (STOP, DONE):  # the end of the approach
+      self._ctx_until = 0.0
     if state == RELEASE:  # from the early braking the brake comes off at the early rise rate, from the target at the release rate
       self._rel_rate = self.p.ju if old == EARLY else self.p.ju_rel
     cloudlog.info({"event": "stock-like cruise stop target", "from": old, "to": state, "v_ego": round(v, 2)})
