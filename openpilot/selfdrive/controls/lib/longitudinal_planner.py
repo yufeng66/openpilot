@@ -25,11 +25,11 @@ from openpilot.sunnypilot.selfdrive.controls.lib.speed_dep_helpers import build_
 from openpilot.sunnypilot.selfdrive.controls.lib.stock_acc_curve_speed import StockAccCurveSpeed
 from openpilot.sunnypilot.selfdrive.controls.lib.stock_acc_model_gate import StockAccModelGate, pred_lat_accel
 from openpilot.sunnypilot.selfdrive.controls.lib.stock_acc_stop_target import StockAccStopTarget
-from openpilot.sunnypilot.selfdrive.controls.lib.stock_acc_urgency import StockAccUrgency, lower_request
+from openpilot.sunnypilot.selfdrive.controls.lib.stock_acc_urgency import StockAccUrgency, StockAccUrgentRelease, lower_request
 from opendbc.sunnypilot.car.interfaces import get_speed_dep_config
 from opendbc.sunnypilot.car.hyundai.stock_acc import TUNE_PARAM_KEY, stock_like_acc_enabled, stock_like_acc_model
 from opendbc.sunnypilot.car.hyundai.stock_acc.params import CURVE_DROP_FRAC, CURVE_DROP_LAT, curve_drop_from_tune, curve_speed_from_tune, \
-                                                         planner_switches_from_tune, urgent_from_tune
+                                                         planner_switches_from_tune, urgent_from_tune, urgent_release_from_tune
 
 J_CRUISE_VALS = [1.6, 1.2, 0.8, 0.6]
 J_CRUISE_BP = [0., 10.0, 25., 40.]
@@ -61,6 +61,9 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     self.model_gate = StockAccModelGate(dt, *self._curve_drop()) if self.stock_like_acc_model else None
     # controller 4's urgent braking (stock_acc_urgency.py): on unless the live tune HyundaiStockAccTune says {"urgent": false} (read once, at start)
     self.urgent_rule = StockAccUrgency() if self.stock_like_acc_model and self._urgent_on() else None
+    # the hold and the slow rise after it (StockAccUrgentRelease): on with the rule unless the live tune says {"urgent_release": false}
+    self.urgent_release = StockAccUrgentRelease(dt) if self.urgent_rule is not None and self._urgent_release_on() else None
+    self.release_removed = 0.0  # m/s^2: what the hold took off the last request (the planner's state goes on without it)
     # controller 4's stop-point target and gentle early braking (stock_acc_stop_target.py): on unless the live tune says {"stop_target": false} /
     # {"early_brake": false} (read once, at start); one module for both, none when both are off
     stop_target, early_brake = self._stop_switches() if self.stock_like_acc_model else (False, False)
@@ -91,6 +94,14 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
       return urgent_from_tune(Params().get(TUNE_PARAM_KEY))
     except Exception:  # the car must drive: a param that cannot be read is the default (on)
       cloudlog.exception("stock-like cruise: urgent braking switch unreadable, default on")
+      return True
+
+  @staticmethod
+  def _urgent_release_on() -> bool:
+    try:
+      return urgent_release_from_tune(Params().get(TUNE_PARAM_KEY))
+    except Exception:  # the car must drive: a param that cannot be read is the default (on)
+      cloudlog.exception("stock-like cruise: urgent release switch unreadable, default on")
       return True
 
   @staticmethod
@@ -179,6 +190,9 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
         self.model_gate.reset()
       if self.urgent_rule is not None:
         self.urgent_rule.reset()
+      if self.urgent_release is not None:
+        self.urgent_release.reset()
+      self.release_removed = 0.0
       if self.stop_rule is not None:
         self.stop_rule.reset()
       if self.curve_rule is not None:
@@ -191,8 +205,9 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     prev_accel_constraint = not (reset_state or sm['carState'].standstill)
 
     # Get new v_cruise and a_target from Smart Cruise Control and Speed Limit Assist
-    prev_output_a_target = self.output_a_target  # the cruise law's lower bound, before update_targets reseeds it
-    v_cruise, self.output_a_target = LongitudinalPlannerSP.update_targets(self, sm, self.v_desired_filter.x, self.output_a_target, v_cruise)
+    # the last request without the hold after urgent braking: the hold only lowers what is sent, no state or rule of the planner may see it
+    prev_output_a_target = self.output_a_target + self.release_removed  # the cruise law's lower bound, before update_targets reseeds it
+    v_cruise, self.output_a_target = LongitudinalPlannerSP.update_targets(self, sm, self.v_desired_filter.x, prev_output_a_target, v_cruise)
 
     self.mpc.set_weights(prev_accel_constraint, personality=personality)
     if self.CP.openpilotLongitudinalControl and not self.stock_like_acc:
@@ -267,6 +282,7 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
       if st.should_stop:
         stop_candidates_extra.append((st.a_req, LongitudinalPlanSource.e2e, True))
       self.stop_target_dist, self.stop_target_accel, self.stop_target_state = st.remaining, (st.a_req if st.a_req < math.inf else 0.0), float(st.state)
+    held = math.inf
     if self.urgent_rule is not None and not reset_state:
       # controller 4, urgent braking: the request (the lowest candidate, after the gate's onset) is lowered toward the model's hardest planned
       # braking of the next 2 s by the urgency u (0 = untouched); u also goes to the car controller, which lets the request fall faster
@@ -275,6 +291,10 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
                                                lead.aLeadK)
       self.urgency = urgency
       output_a_target = lower_request(output_a_target, hard2, urgency)
+      if self.urgent_release is not None:
+        # the let-go after it: hold, then a slow rise (never above the request of the line before). Kept aside until the last line: the curve speed
+        # rule below ends when the planner's own request is as low as its own, and the hold must not end it early
+        held = self.urgent_release.update(output_a_target, urgency, v_ego, bool(sm['carControl'].cruiseControl.override or sm['carState'].gasPressed))
     if self.curve_rule is not None and self.curve_rule.steer:
       self._update_steer_table(sm)
     if self.curve_rule is not None and not reset_state:
@@ -286,9 +306,11 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
         output_a_target = self.curve_rule.update(sm['modelV2'], sm['vehicleParameters'].roll, v_ego, sm['carState'].aEgo, float(output_a_target),
                                                  pred_lat)
     self.output_should_stop = any(should_stop for _, _, should_stop in (stop_candidates + stop_candidates_extra if self.stock_like_acc_model else candidates))
-    self.output_a_target = np.clip(output_a_target, ACCEL_MIN, ACCEL_MAX)
+    self.output_a_target = np.clip(min(output_a_target, held), ACCEL_MIN, ACCEL_MAX)
 
-    self.v_desired_filter.x = self.v_desired_filter.x + self.dt * (self.output_a_target + a_prev) / 2.0
+    # the speed state follows the request without the hold (a_prev is without it too): with the hold in it, the cruise law would ask for more later
+    self.release_removed = float(np.clip(output_a_target, ACCEL_MIN, ACCEL_MAX) - self.output_a_target) if held < output_a_target else 0.0
+    self.v_desired_filter.x = self.v_desired_filter.x + self.dt * (self.output_a_target + self.release_removed + a_prev) / 2.0
 
   def publish(self, sm, pm):
     plan_send = messaging.new_message('longitudinalPlan')

@@ -17,6 +17,7 @@ import numpy as np
 from openpilot.cereal import log, messaging
 from opendbc.car import structs
 from opendbc.car.interfaces import ACCEL_MIN
+from opendbc.sunnypilot.car.hyundai.stock_acc import params as P
 from opendbc.sunnypilot.car.hyundai.values import HyundaiFlagsSP
 
 try:
@@ -33,6 +34,8 @@ if '_stub' in globals():
   sys.modules.pop(_stub.__name__, None)  # no stub left behind for other tests
 from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.sunnypilot.selfdrive.controls.lib import stock_acc_model_gate as G
+from openpilot.sunnypilot.selfdrive.controls.lib import stock_acc_urgency as U
+from openpilot.sunnypilot.selfdrive.controls.lib.stock_acc_urgency import StockAccUrgentRelease
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_hold import StopHold
 
 Source = log.LongitudinalPlan.LongitudinalPlanSource
@@ -200,7 +203,7 @@ class TestUrgentBraking(unittest.TestCase):
     # within 2 s the plan accelerates (+0.9) and the hard part is later than 2 s: u is on, but the request (about +0.5) is already below hard2
     plan_a = [0.9] * 15 + [-3.5] * 18
     with mock.patch.object(lp, 'Params') as P:
-      P.return_value.get.return_value = None
+      P.return_value.get.return_value = '{"urgent_release": false}'  # the rule alone (the hold after it also limits this rising request)
       q = planner(3)
       P.return_value.get.return_value = '{"urgent": false}'
       r = planner(3)
@@ -301,6 +304,217 @@ class TestUrgentBraking(unittest.TestCase):
     sent.clear()
     q.publish_longitudinal_plan_sp(make_sm(), pm)
     self.assertEqual(sent[-1][1].longitudinalPlanSP.urgency, 0.0)
+
+
+class TestUrgentRelease(unittest.TestCase):
+  """the hold and the slow rise after urgent braking (StockAccUrgentRelease): on with the urgent rule, off with {"urgent_release": false}"""
+
+  def tearDown(self):
+    FakeMpc.a_mpc = 0.0
+
+  def planner(self, tune=None, mode=3):
+    with mock.patch.object(lp, 'Params') as params:
+      params.return_value.get.return_value = tune
+      return planner(mode)
+
+  def flicker(self, p, n=40, on=3, off=3, **kw):
+    """the hard plan comes and goes (frames on / off); returns the outputs and the urgencies"""
+    out = []
+    for k in range(n):
+      p.update(make_sm(plan_a=hard_plan() if k % (on + off) < on else None, a_e2e=-0.4, **kw))
+      out.append((float(p.output_a_target), p.urgency))
+    return np.array(out)
+
+  def test_no_let_go_in_a_flicker_then_a_slow_rise(self):
+    p, q = self.planner(), self.planner('{"urgent_release": false}')
+    a, b = self.flicker(p), self.flicker(q)
+    np.testing.assert_array_equal(a[:, 1], b[:, 1])  # the urgency goes out unchanged
+    first = int(np.argmax(a[:, 1] > 0))
+    self.assertGreater(np.diff(b[first:, 0]).max(), 1.0)  # without it the request lets go at each gap ...
+    self.assertLessEqual(np.diff(a[first + 1:, 0]).max(), 0.05 + 1e-6)  # ... with it never faster than 1.0 m/s^3
+    self.assertLess(a[first + 1:, 0].max(), -1.0)  # (the cruise law asks for more all the time here, so the request may creep up)
+    self.assertGreater(b[first + 1:, 0].max(), 0.0)
+    low = a[-1, 0]
+    rise = []
+    for _ in range(100):
+      p.update(make_sm(a_e2e=-0.4))
+      rise.append(float(p.output_a_target))
+    self.assertLessEqual(np.diff([low] + rise).max(), 0.05 + 1e-6)
+    self.assertIsNone(p.urgent_release.held)  # it has caught up and is out of the way
+
+  def test_hold_time_and_rise_of_the_class(self):
+    r = StockAccUrgentRelease()
+    self.assertEqual((r.hold_frames, r.dt), (6, 0.05))
+    self.assertEqual([r.update(-2.0, 0.6, 20.0, False) for _ in range(2)], [-2.0, -2.0])
+    out = [r.update(-0.5, 0.0, 20.0, False) for _ in range(40)]
+    self.assertEqual(out[:6], [-2.0] * 6)
+    np.testing.assert_allclose(out[6:36], np.minimum(-2.0 + 0.05 * np.arange(1, 31), -0.5), atol=1e-9)
+    self.assertEqual(out[36:], [-0.5] * 4)
+    self.assertIsNone(r.held)
+    self.assertEqual(r.update(1.0, 0.0, 20.0, False), 1.0)  # without the rule nothing is held
+
+  def test_the_hold_counts_from_the_lowest_request_that_can_be_sent(self):
+    self.assertEqual(U.RELEASE_A_MIN, ACCEL_MIN)
+    r = StockAccUrgentRelease()
+    self.assertEqual([r.update(-6.0, 1.0, 20.0, False) for _ in range(2)], [-6.0, -6.0])  # below the limit it passes the request on (the planner clips)
+    self.assertEqual(r.update(-0.5, 0.0, 20.0, False), ACCEL_MIN)
+
+  def test_never_above_its_input_and_untouched_outside_its_range(self):
+    rng = np.random.default_rng(2)
+    r = StockAccUrgentRelease()
+    held = 0
+    for _ in range(20000):
+      a, u, v = float(rng.uniform(-6, 2)), float(rng.choice([0.0, 0.0, 0.0, 0.5, 1.0])), float(rng.choice([3.99, 4.0, 20.0, 20.0, 20.0, 20.0]))
+      gas = bool(rng.random() < 0.05)
+      out = r.update(a, u, v, gas)
+      self.assertLessEqual(out, a)
+      if gas or v < 4.0:
+        self.assertEqual(out, a)
+        self.assertIsNone(r.held)
+      held += out < a
+    self.assertGreater(held, 1000)
+
+  def test_values_that_are_not_finite_clear_it(self):
+    for a, v in ((float('nan'), 20.0), (float('-inf'), 20.0), (-0.5, float('nan')), (-0.5, float('inf'))):
+      r = StockAccUrgentRelease()
+      r.update(-2.0, 1.0, 20.0, False)
+      np.testing.assert_equal(r.update(a, 1.0, v, False), a)
+      self.assertIsNone(r.held)
+
+  def test_the_planner_resets_it(self):
+    for how in ('none', 'reset', 'gas', 'override', 'slow'):
+      with self.subTest(how=how):
+        p = self.planner()
+        self.flicker(p, n=6, on=6)
+        q = copy.deepcopy(p)
+        q.urgent_release = None
+        sm = make_sm(a_e2e=-0.4, v_ego=3.9 if how == 'slow' else 20.0)
+        if how == 'reset':
+          sm['controlsState'].longControlState = 'off'
+        elif how == 'gas':
+          sm['carState'].gasPressed = True
+        elif how == 'override':
+          sm['carControl'].cruiseControl.override = True
+        p.update(sm)
+        q.update(sm)
+        self.assertEqual(p.urgent_release.held is None, how != 'none')
+        if how == 'none':
+          self.assertLess(p.output_a_target, q.output_a_target - 1.0)
+        else:
+          self.assertEqual(p.output_a_target, q.output_a_target)
+
+  def test_never_above_the_same_planner_without_it(self):
+    # random frames with the stop, urgent and curve rules at work: on every frame the output is never above what the same planner (same state)
+    # gives without the hold, and all else is equal. The planner is copied on each frame, so this shows one frame's choice only and cannot see an
+    # effect of the hold on later frames; test_never_above_key_off_over_many_frames shows that
+    rng = np.random.default_rng(3)
+    held = 0
+    p = self.planner('{"curve_speed": true}')
+    for k in range(600):
+      v = float(rng.uniform(3, 30))
+      kw = {'v_ego': v, 'a_e2e': float(rng.uniform(-2, 1)), 'a_ego': float(rng.uniform(-2, 1))}
+      if rng.random() < 0.5:
+        kw['plan_a'] = hard_plan(float(rng.uniform(-5, -1)))
+      if rng.random() < 0.3:
+        kw['plan_v'] = stop_plan(v)
+      q = copy.deepcopy(p)
+      q.urgent_release = None
+      sm = make_sm(**kw)
+      sm['modelV2'].orientationRate.z = [float(rng.choice([0.0, 0.05, 0.12]))] * ModelConstants.IDX_N
+      p.update(sm)
+      q.update(sm)
+      self.assertLessEqual(p.output_a_target, q.output_a_target, k)
+      self.assertEqual((p.output_should_stop, p.mpc.source, p.urgency), (q.output_should_stop, q.mpc.source, q.urgency))
+      held += p.output_a_target < q.output_a_target
+    self.assertGreater(held, 50)
+
+  def drive_pair(self, frames):
+    """key on and key off with the curve speed rule on, each with its own state over all frames. Rows: output on, output off, urgency, curve rule active"""
+    on, off = self.planner('{"curve_speed": true}'), self.planner('{"curve_speed": true, "urgent_release": false}')
+    on.v_desired_filter.x = off.v_desired_filter.x = 20.0  # engaged at the car's speed
+    out = []
+    for kw in frames:
+      yaw, gas = kw.pop('yaw', 0.0), kw.pop('gas', False)
+      for p in (on, off):
+        sm = make_sm(**kw)
+        sm['modelV2'].orientationRate.z = [yaw if t >= 1.5 else 0.0 for t in ModelConstants.T_IDXS]
+        sm['carState'].gasPressed = gas
+        p.update(sm)
+      self.assertEqual(on.urgency, off.urgency)
+      # the hold changes the output only: the planner's own state is the key-off planner's
+      self.assertAlmostEqual(on.a_cruise, off.a_cruise, delta=1e-9)
+      self.assertAlmostEqual(on.v_desired_filter.x, off.v_desired_filter.x, delta=1e-9)
+      out.append((float(on.output_a_target), float(off.output_a_target), on.urgency, off.curve_rule.active))
+    return np.array(out, dtype=float)
+
+  def test_never_above_key_off_on_random_drives(self):
+    for moves in (False, True):  # the set speed stays / moves during the drive
+      lower = 0
+      for seed in range(6):
+        with self.subTest(moves=moves, seed=seed):
+          rng = np.random.default_rng(seed)
+          v, vset, hard, yaw, stop, frames = 20.0, 80.0, 0.0, 0.0, False, []
+          for k in range(600):
+            v = float(np.clip(v + rng.normal(0, 0.05), 5, 30))
+            if rng.random() < 0.15:
+              hard = float(rng.choice([0, 0, 0, -2, -2.5, -3.5]))
+            if rng.random() < 0.04:
+              yaw = float(rng.choice([0, 0, 0.1, 0.15, 0.25]))
+            if rng.random() < 0.03:
+              stop = bool(rng.integers(0, 2))
+            if moves and rng.random() < 0.03:
+              vset = float(rng.uniform(50, 100))
+            frames.append({'v_ego': v, 'v_cruise_kph': vset, 'a_e2e': float(-0.5 + 0.3 * np.sin(k / 15)), 'yaw': yaw,
+                           'plan_a': hard_plan(hard) if hard else None, 'plan_v': stop_plan(v) if stop else None, 'gas': bool(rng.random() < 0.003)})
+          x = self.drive_pair(frames)
+          self.assertLessEqual((x[:, 0] - x[:, 1]).max(), 1e-9)
+          lower += np.sum(x[:, 0] < x[:, 1] - 0.1)
+      self.assertGreater(lower, 1000)
+
+  def test_never_above_key_off_over_many_frames(self):
+    # a curve need that drops out for a while, an urgent flicker just before it drops out (the hold must not end the curve speed rule)
+    for gap in (22, 26, 30, 36, 44):
+      with self.subTest(gap=gap):
+        x = self.drive_pair([{'yaw': 0.0 if 80 <= k < 80 + gap else 0.25, 'a_e2e': -0.4, 'plan_a': hard_plan() if 72 <= k < 75 or 77 <= k < 80 else None}
+                   for k in range(200)])
+        self.assertTrue(x[70, 3])
+        self.assertGreater(np.sum(x[:, 0] < x[:, 1] - 0.1), 5)  # the hold is at work
+        self.assertLessEqual((x[:, 0] - x[:, 1]).max(), 1e-9)
+
+    # 20 s of flicker without a curve, near the set speed (the cruise law must not ask for more because of the hold)
+    for vset in (72.0, 74.0, 90.0):
+      with self.subTest(vset=vset):
+        x = self.drive_pair([{'v_cruise_kph': vset, 'a_e2e': -0.4, 'plan_a': hard_plan(-2.5) if k % 9 < 4 else None} for k in range(400)])
+        self.assertGreater(np.sum(x[:, 0] < x[:, 1] - 0.1), 100)
+        self.assertLessEqual((x[:, 0] - x[:, 1]).max(), 1e-9)
+
+    # the urgency is on but the rule lowers nothing (the plan accelerates within 2 s) while the request rises
+    x = self.drive_pair([{'v_cruise_kph': 100.0, 'plan_a': [1.9] * 15 + [-3.5] * 18} for _ in range(40)])
+    self.assertGreater(x[2:, 2].min(), 0.0)
+    self.assertLessEqual((x[:, 0] - x[:, 1]).max(), 1e-9)
+    self.assertGreater(x[-1, 0], x[2, 0] + 0.5)
+    self.assertLessEqual(np.diff(x[2:, 0]).max(), 0.05 + 1e-6)
+
+  def test_the_kill_switches(self):
+    for tune, on in ((None, True), ('{"urgent_release": true}', True), ('{"urgent_release": false}', False), ('{"urgent": false}', False),
+                     ('{"urgent": false, "urgent_release": true}', False), ('not json', True), ('{"urgent_release": 0}', True)):
+      with self.subTest(tune=tune):
+        p = self.planner(tune)
+        self.assertEqual(p.urgent_release is not None, on)
+        self.assertEqual(p.urgent_rule is not None, tune is None or '"urgent": false' not in tune)
+    for mode in (0, 1):
+      self.assertIsNone(self.planner(mode=mode).urgent_release)
+    with mock.patch.object(lp, 'Params', side_effect=RuntimeError("no params")):
+      self.assertIsNotNone(planner(3).urgent_release)
+
+  def test_the_reader_and_the_card_side(self):
+    for text in (None, "", b"", "{}", "not json", "[1]", "null", b"\xff\xfe", "{" * 5000, 5, '{"urgent_release": "false"}', '{"urgent_release": null}'):
+      self.assertIs(P.urgent_release_from_tune(text), True, repr(text)[:40])
+    for text in ('{"urgent_release": false}', b'{"urgent_release": false, "curve_speed": true}'):
+      self.assertIs(P.urgent_release_from_tune(text), False)
+      with mock.patch.object(P.carlog, 'error') as err:
+        self.assertEqual(P.apply_live_tune(P.TUNED_PARAMS, text), P.TUNED_PARAMS)  # the car controller accepts the key and changes nothing
+      err.assert_not_called()
 
 
 class TestPlannerModes(unittest.TestCase):

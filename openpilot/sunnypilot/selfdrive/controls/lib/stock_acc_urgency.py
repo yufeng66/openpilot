@@ -33,6 +33,10 @@ car: the lowered request is the planner's request (CarControl.actuators.accel), 
 CarControlSP.urgency (controlsd_ext.py, 0 when the planner message is old), where law.py makes the fall of the request faster
 (StockAccParams.urgent_jl, at most 4.0 m/s^3).
 
+After the rule: StockAccUrgentRelease holds the lowered request for a moment and then lets it rise slowly, because u flickers (21 of 26
+returns on the logged drives came within 0.3 s) and each flicker was a dip: brake, let go, brake again. It only delays the let-go: its
+output is never above its input, and u goes out unchanged. Its own switch is the key "urgent_release" (params.urgent_release_from_tune).
+
 Constants are code constants (no live tune of the numbers). The one switch is the key "urgent" of the live tune HyundaiStockAccTune
 ({"urgent": false} = off; read at start, see params.urgent_from_tune). Pure Python; no imports but math, so the tests and the replay
 scripts can use it alone.
@@ -60,6 +64,10 @@ A_L_BRAKING = 0.3  # m/s^2: the lead counts as braking above this deceleration
 A_L_MAX = 8.0    # m/s^2: the lead's deceleration counts up to this
 TAU1 = 2.0       # s: the request reaches toward the hardest planned acceleration within this time
 GAIN = 1.0       # the request uses GAIN * (hardest planned accel within TAU1)
+RELEASE_HOLD_S = 0.3  # s: the lowered request is held this long after its lowest value (it covers 21 of the 26 measured returns)
+RELEASE_RATE = 1.0    # m/s^3: then the request rises at most this fast (the user's limit for the curve speed rule)
+RELEASE_V_MIN = 4.0   # m/s: no hold below this speed (it must not reach the end of a stop)
+RELEASE_A_MIN = -3.5  # m/s^2: the held value stops here (ACCEL_MIN, the planner's own clip): braking that is never sent must not lengthen the hold
 EPS = 1e-9       # the grid comparison of the reference (urg.py IDX)
 
 HARD_IDX = tuple(i for i, t in enumerate(T_IDXS) if T_LO - EPS <= t <= T_HI + EPS)
@@ -180,3 +188,38 @@ class StockAccUrgency:
   def _off(self) -> tuple[float, float]:
     self.reset()
     return 0.0, math.inf
+
+
+class StockAccUrgentRelease:
+  """Holds the request that the urgent rule has lowered for RELEASE_HOLD_S, then lets it rise at most RELEASE_RATE until it has caught up with
+  the planner's own request. Call update() once per planner frame after lower_request(), reset() where the urgent rule is reset."""
+
+  def __init__(self, dt: float = 0.05):
+    self.dt = dt
+    self.hold_frames = round(RELEASE_HOLD_S / dt)
+    self.reset()
+
+  def reset(self) -> None:
+    self.held = None  # the request that the output may not exceed, None = not at work
+    self.n = 0        # frames left of the hold
+
+  def update(self, a: float, u: float, v_ego: float, driver_accel: bool) -> float:
+    """a: the request after lower_request(), u: its urgency, driver_accel: accelerator pressed or override. Returns at most a."""
+    if driver_accel or not math.isfinite(a) or not math.isfinite(v_ego) or v_ego < RELEASE_V_MIN:
+      self.reset()
+      return a
+    if self.held is None:
+      if u > 0.0:
+        self.held = max(a, RELEASE_A_MIN)
+      return a
+    if a <= self.held:
+      self.held = max(a, RELEASE_A_MIN)
+      self.n = self.hold_frames
+    elif self.n > 0:
+      self.n -= 1
+    else:
+      self.held = min(a, self.held + RELEASE_RATE * self.dt)
+    out = min(a, self.held)
+    if self.held >= a and not u > 0.0:
+      self.held = None  # caught up, and the rule is off
+    return out
