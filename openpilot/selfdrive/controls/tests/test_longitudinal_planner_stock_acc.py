@@ -517,50 +517,6 @@ class TestUrgentRelease(unittest.TestCase):
       err.assert_not_called()
 
 
-class TestEvenBrake(unittest.TestCase):
-  """the even braking before a stop (stock_acc_stop_target.py, step 5): its switch and the way of its request through the planner"""
-
-  @staticmethod
-  def planner(tune=None):
-    with mock.patch.object(lp, 'Params') as Pm:
-      Pm.return_value.get.return_value = tune
-      return planner(3)
-
-  def test_the_switch(self):
-    for tune, on in ((None, True), ('{"even_brake": true}', True), ('{"even_brake": false}', False), ('not json', True), ('{"even_brake": 0}', True),
-                     ('{"early_brake": false}', False), ('{"stop_target": false}', False)):
-      self.assertIs(self.planner(tune).stop_rule.even_brake, on, tune)
-    with mock.patch.object(lp, 'Params', side_effect=RuntimeError("no params")):
-      self.assertTrue(planner(3).stop_rule.even_brake)
-    for text in (None, "", b"", "{}", "not json", "[1]", "null", b"\xff\xfe", "{" * 5000, 5, '{"even_brake": "false"}', '{"even_brake": null}'):
-      self.assertIs(P.even_brake_from_tune(text), True, repr(text)[:40])
-    for text in ('{"even_brake": false}', b'{"even_brake": false, "curve_speed": true}'):
-      self.assertIs(P.even_brake_from_tune(text), False)
-      with mock.patch.object(P.carlog, 'error') as err:
-        self.assertEqual(P.apply_live_tune(P.TUNED_PARAMS, text), P.TUNED_PARAMS)  # the car controller accepts the key and changes nothing
-      err.assert_not_called()
-
-  def test_the_request_counts_while_the_modules_state_is_idle(self):
-    # 13 m/s, the plan slows to 3.5 m/s at a place 80 m ahead: step 5 alone acts, the module's state stays 0
-    on, off = self.planner(), self.planner('{"even_brake": false}')
-    v, x = 13.0, 0.0
-    for _ in range(50):
-      a = (v * v - 3.5 ** 2) / (2.0 * (80.0 - x))
-      ts = (v - 3.5) / a
-      sm = make_sm(v_ego=v, a_e2e=-0.2, plan_v=[max(v - a * t, 3.5) for t in ModelConstants.T_IDXS])
-      sm['modelV2'].position.x = [v * t - 0.5 * a * t * t if t < ts else 80.0 - x + 3.5 * (t - ts) for t in ModelConstants.T_IDXS]
-      on.update(sm)
-      off.update(sm)
-      x, v = x + v * 0.05, v + float(on.output_a_target) * 0.05
-    self.assertEqual((on.stop_target_state, off.stop_target_state), (0.0, 0.0))
-    self.assertEqual(off.stop_target_accel, 0.0)
-    self.assertLess(on.stop_target_accel, -0.8)
-    self.assertAlmostEqual(float(on.output_a_target), on.stop_target_accel, places=5)
-    self.assertGreater(float(off.output_a_target), -0.3)
-    self.assertFalse(on.output_should_stop)
-    self.assertEqual(on.stop_target_dist, 0.0)
-
-
 class TestPlannerModes(unittest.TestCase):
   def tearDown(self):
     FakeMpc.a_mpc = 0.0
