@@ -43,7 +43,7 @@ class Card:
     cc_prev = self.cc_enabled
     if enabled is not None:
       self.cc_enabled = enabled
-    ci_cs = SimpleNamespace() if vanz is None else SimpleNamespace(stock_acc_chassis=(0., 0., vanz, 0., False), is_metric=cluster_metric)
+    ci_cs = SimpleNamespace() if vanz is None else SimpleNamespace(stock_acc_chassis=(0., 0., vanz, 0.), is_metric=cluster_metric)
     self.h.update_cluster_speed(ci_cs)
     self.h.update_v_cruise(CS, self.cc_enabled, self.is_metric)
     if self.cc_enabled and not cc_prev:
@@ -228,7 +228,7 @@ class TestStockButtonsClusterEdgeSpeed(OpenpilotTestCase):
 
   def test_fallback_without_cluster_value(self):
     # missing attribute (other cars), not finite, too short: the vEgoCluster path of the stock-like cruise
-    for ci_cs in (SimpleNamespace(), SimpleNamespace(stock_acc_chassis=(0., 0., math.nan, 0., False)),
+    for ci_cs in (SimpleNamespace(), SimpleNamespace(stock_acc_chassis=(0., 0., math.nan, 0.)),
                   SimpleNamespace(stock_acc_chassis=(0., 0.)), SimpleNamespace(stock_acc_chassis=None)):
       with self.subTest(ci_cs=ci_cs):
         c = Card(stock_like=True)
