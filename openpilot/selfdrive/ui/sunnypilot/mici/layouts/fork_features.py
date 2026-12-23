@@ -10,7 +10,6 @@ class ForkFeaturesLayoutMici(NavScroller):
   def __init__(self):
     super().__init__()
 
-    # moved from the driving panel
     self._radar_tracks = BigMultiParamToggle("radar tracks", "RadarTracks", ["off", "lead only", "full radar"])
     self._draw_radar_tracks = BigParamControl("draw radar tracks", "DrawRadarTracks")
 

@@ -56,7 +56,7 @@ class TestDistanceBars(unittest.TestCase):
     # logs and replays from before the field existed: distanceBars is 0
     self.assertEqual(make_ext().get_distance_bars(fake_sm(Personality.relaxed, 0)), 3)
 
-  def test_controller_1_never_sends_bar_4(self):
+  def test_the_sunnypilot_cruise_never_sends_bar_4(self):
     self.assertEqual(make_ext(stock_like=False).get_distance_bars(fake_sm(Personality.relaxed, 4)), 3)
 
   def test_another_brand_never_sends_bar_4(self):

@@ -1,5 +1,5 @@
 """
-Controller 4 (HyundaiStockLikeAcc = 3): urgent braking. The planner side: the urgency u (0 to 1) and the hardest planned braking that lowers the request.
+Stock+Model (HyundaiStockLikeAcc = 3): urgent braking. The planner side: the urgency u (0 to 1) and the hardest planned braking that lowers the request.
 
 Why: the driving model plans a hard stop (a red light, the last car of a queue, a lead that brakes hard) about 0.3 s before the car's
 own cruise law asks for more than a light brake, and the law's request then follows the lead at the table's jerk limits. The model's plan
@@ -8,12 +8,10 @@ says how HARD the braking will be. This rule reads the model's hardest planned b
 StockAccParams.urgent) ramp the request down faster. The pieces are a spectrum (u), not a switch: u = 0 changes nothing, and a small u
 changes little.
 
-The algorithm and the numbers come from the study of 2026-12-19 (untracked/stockacc_build/urgent/DESIGN.md, set "balanced_strict" of
-variants_final.json; urg.py there is the reference, test_stock_acc_urgency.py compares this file with it on every model frame of the
-Crumbly Cheddar drives). Every planner frame (20 Hz):
+The algorithm and the numbers come from the study of 2026-12-19 (its set "balanced_strict"). Every planner frame (20 Hz):
 
   1. hardness  s = max over the plan points T = 0.5 ... 3.5 s of ( -accel(T) - LAM * (T - 0.5) ), in m/s^2. The model's plan has points at
-     T = 10 s * (i / 32)^2, so the points that count are i = 8 ... 18, i.e. T = 0.625 ... 3.164 s (the next point after is 3.516 s: outside).
+     T = 10 s * (i / 32)^2, so the points that count are i = 8 ... 18, i.e. T = 0.625 ... 3.164 s (the next point after is 3.525 s: outside).
      A hard stop planned in 1.5 s counts more than the same one in 3 s; nothing later counts. The plan before 0.5 s is the car's own motion.
   2. persistence  s_f = the lower of s of this frame and of the last N_ATT - 1 frames (0.1 s for 2): one glitch frame cannot raise it, and
      when the plan relaxes s_f falls at once (instant release). The first frame after a reset has no earlier frame: s_f = -inf (no urgency).
@@ -67,7 +65,7 @@ RELEASE_HOLD_S = 0.3  # s: the lowered request is held this long after its lowes
 RELEASE_RATE = 1.0    # m/s^3: then the request rises at most this fast (the user's limit for the curve speed rule)
 RELEASE_V_MIN = 4.0   # m/s: no hold below this speed (it must not reach the end of a stop)
 RELEASE_A_MIN = -3.5  # m/s^2: the held value stops here (ACCEL_MIN, the planner's own clip): braking that is never sent must not lengthen the hold
-EPS = 1e-9       # the grid comparison of the reference (urg.py IDX)
+EPS = 1e-9       # the grid comparison of the study's reference
 
 HARD_IDX = tuple(i for i, t in enumerate(T_IDXS) if T_LO - EPS <= t <= T_HI + EPS)
 # (index, discount) pairs of the hardness
@@ -128,7 +126,7 @@ def lower_request(a: float, hard2: float, u: float) -> float:
 
 
 class StockAccUrgency:
-  """Call update() once per planner frame while controller 4 runs, reset() when it does not (not engaged). Allocation: one list per call."""
+  """Call update() once per planner frame while Stock+Model runs, reset() when it does not (not engaged). Allocation: one list per call."""
 
   def __init__(self):
     self.reset()

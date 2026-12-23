@@ -1,7 +1,7 @@
 """
-Controller 4 (HyundaiStockLikeAcc = 3): the gate that decides when the driving model's request counts.
+Stock+Model (HyundaiStockLikeAcc = 3): the gate that decides when the driving model's request counts.
 
-The tuned cruise law of controller 4 drives to the set speed. The driving model's request may only slow the car when the model plans a
+The tuned cruise law of Stock+Model drives to the set speed. The driving model's request may only slow the car when the model plans a
 slowdown for something: a stop (a stop sign, a red light, a queue), a curve, or slow traffic ahead. When the model merely prefers a speed
 below the set speed, the gate stays closed and the car drives to the set speed.
 

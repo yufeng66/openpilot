@@ -1,15 +1,15 @@
 """
-Controller 4 (HyundaiStockLikeAcc = 3): the stop-point target and the gentle early braking, the planner's side.
+Stock+Model (HyundaiStockLikeAcc = 3): the stop-point target and the gentle early braking, the planner's side.
 
 Why: at stop signs and red lights the car "could stop by itself, but several feet over the line" (user, 12-19), and it brakes later and harder than
-a driver (study of 12-19, untracked/c3x_logs_2026-12-19/analysis_stops/README.txt). In the no-lead approaches the request that the car gets is the
+a driver (study of 12-19). In the no-lead approaches the request that the car gets is the
 driving model's own action.desiredAcceleration. It starts gently (-0.3 to -0.5 m/s^2 for seconds) and gets steeper later. The model's plan
 (modelV2.position.x / velocity.x on ModelConstants.T_IDXS) shows the stop long before: the plan's lowest speed is below 2.5 m/s a median of 10 s
 before the car's lowest speed. The plan's stop point (the plan's position where its speed is lowest) lies 0.4 to 5.4 m past the painted bar
 (median 3.2 m, 5 events). At many signs the plan is a ROLL (lowest planned speed 0.5 to 1.6 m/s): the request turns positive at 1.4 to 2.3 m/s, the
 model's shouldStop never rises, LongControl never enters 'stopping' and the car's stop hold never starts. The urgent-braking rule does nothing there.
 
-This module lowers the request in two steps (it never raises it: the planner takes the minimum with its other candidates, and the urgent rule works
+This module lowers the request in four steps (it never raises it: the planner takes the minimum with its other candidates, and the urgent rule works
 on the new minimum):
 
   1. EARLY (gentle early braking). "Rule H" (study): no lead within LEAD_D, the car's speed in V_ARM_MIN..V_ARM_MAX, and the plan's lowest speed
@@ -26,9 +26,9 @@ on the new minimum):
      the car longer than that: the network's own decision (shouldStop, its request) decides the go as before.
   4. DONE. After a stop the module is silent until the car has moved off (REARM_V): at a stop sign the network drives away after the stop as today.
 
-The numbers come from the study of 12-19/20 and the closed-loop what-if of this build (untracked/stockacc_build/stop_target/README.txt).
+The numbers come from the study of 12-19/20 and a closed-loop what-if.
 Switches (live tune HyundaiStockAccTune, read at the planner's start): "stop_target" (steps 2 to 4) and
-"early_brake" (step 1), both on for controller 4. Pure Python: the logger and math only, so the tests and the replay scripts can use it alone.
+"early_brake" (step 1), both on by default. Pure Python: the logger and math only, so the tests and the replay scripts can use it alone.
 """
 import math
 from dataclasses import dataclass
@@ -108,7 +108,7 @@ def _median3(a, b, c):
 
 
 class StockAccStopTarget:
-  """Call update() once per planner frame while controller 4 runs and the planner is engaged, reset() when it is not. Allocation: none per call
+  """Call update() once per planner frame while Stock+Model runs and the planner is engaged, reset() when it is not. Allocation: none per call
   but the output object (reused)."""
 
   def __init__(self, dt: float = DT, stop_target: bool = True, early_brake: bool = True, params: StopTargetParams = DEFAULT):

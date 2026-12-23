@@ -1,9 +1,9 @@
 """
-Controller 4 (HyundaiStockLikeAcc = 3): the glide before a planned slowdown, the planner's side.
+Stock+Model (HyundaiStockLikeAcc = 3): the glide before a planned slowdown, the planner's side.
 
 Why: before a stop the driver lifts off the accelerator early (about 100 to 110 m before a STOP sign), lets the car slow by the engine's drag
-(about 0.3 m/s^2, no brake light) and brakes later (55 to 70 m). Controller 4 kept nearly its speed until its early braking began at about 63 m
-(study of 2026-12-22, untracked/c3x_logs_2026-12-22/analysis_glide_lag). The model gate (stock_acc_model_gate.py, trigger 'deep') sees the
+(about 0.3 m/s^2, no brake light) and brakes later (55 to 70 m). Stock+Model kept nearly its speed until its early braking began at about 63 m
+(study of 2026-12-22). The model gate (stock_acc_model_gate.py, trigger 'deep') sees the
 planned slowdown about 1 s before the model's own request brakes. The glide uses that time.
 
 What it does: a light request of -LEVEL (0.30 m/s^2) from the moment the gate shows a deep plan. The planner takes

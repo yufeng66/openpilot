@@ -1,5 +1,6 @@
 """
-fork (pal23sp): the fourth following-distance bar of the stock-like cruise (HyundaiStockLikeAcc 1 or 3), as the car's own cruise has it.
+fork (pal23sp): the fourth following-distance bar of the stock-like cruise (Stock Copy and Stock+Model, HyundaiStockLikeAcc 1 and 3), as the car's
+own cruise has it.
 
 openpilot's LongitudinalPersonality has three values (aggressive 0, standard 1, relaxed 2) and the planner's MPC raises on any other, so the
 enum stays as it is: bar 4 is the personality "relaxed" plus a flag. The bar is bar = personality + 1 (1-3), or 4 while the flag is on.
@@ -7,7 +8,7 @@ The flag is the param HyundaiStockLikeAccBar4. It is valid only while Longitudin
 chooses in the settings clears it, and a start with a personality other than relaxed clears it.
 
 The distance button cycles 4 -> 3 -> 2 -> 1 -> 4 where the stock-like cruise runs on the car (allowed), and 3 -> 2 -> 1 -> 3 everywhere else, as
-before. Where it is not allowed the flag is never on, whatever the param holds (controller 1 and every other car read bar 3 for relaxed).
+before. Where it is not allowed the flag is never on, whatever the param holds (sunnypilot's own cruise and every other car read bar 3 for relaxed).
 """
 from openpilot.cereal import log
 from openpilot.common.swaglog import cloudlog
@@ -72,12 +73,12 @@ class DistanceBar:
       self._put(self.on)
     else:
       personality = (personality - 1) % N_PERSONALITIES
-      self._clear_stored()  # the driver moved the bar in controller 1: a stored bar 4 is old
+      self._clear_stored()  # the driver moved the bar in sunnypilot's own cruise: a stored bar 4 is old
     return personality
 
   def personality_changed(self, personality: int) -> None:
     """the personality param changed (the settings page, sunnylink): bar 4 holds only for relaxed. A stored flag is cleared too where bar 4 does not
-    exist (controller 1): it must not come back by itself when the personality is relaxed again and the mode is switched back."""
+    exist (sunnypilot's own cruise): it must not come back by itself when the personality is relaxed again and the mode is switched back."""
     if personality != RELAXED:
       self.on = False
       self._clear_stored()

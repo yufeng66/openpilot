@@ -65,12 +65,12 @@ class TestDistanceBar(OpenpilotTestCase):
 
   def test_bar_4_is_never_on_where_the_cruise_is_not_allowed(self):
     params = MemParams(**{PARAM: True})
-    bar = DistanceBar(params, False, Personality.relaxed)  # a stored 4 from an earlier controller 2: controller 1 reads bar 3
+    bar = DistanceBar(params, False, Personality.relaxed)  # a stored 4 from an earlier Stock Copy or Stock+Model: sunnypilot's own cruise reads bar 3
     self.assertFalse(bar.on)
     self.assertEqual(bar.bars(Personality.relaxed), 3)
     self.assertEqual(bar.label("relaxed"), "relaxed")
 
-  def test_a_press_in_controller_1_clears_an_old_stored_bar_4(self):
+  def test_a_press_in_the_sunnypilot_cruise_clears_an_old_stored_bar_4(self):
     params = MemParams(**{PARAM: True})
     bar = DistanceBar(params, False, Personality.relaxed)
     self.assertEqual(bar.press(Personality.relaxed), Personality.standard)
@@ -100,19 +100,19 @@ class TestDistanceBar(OpenpilotTestCase):
     self.assertEqual(bar.bars(Personality.standard), 2)
     self.assertFalse(params.d[PARAM])
 
-  def test_the_mode_switched_to_controller_1_and_back(self):
+  def test_the_mode_switched_to_the_sunnypilot_cruise_and_back(self):
     params = MemParams()
     bar = DistanceBar(params, True, Personality.relaxed)
     _, personality = self.press_n(bar, 3, Personality.relaxed)
     self.assertEqual(bar.bars(personality), 4)
-    c1 = DistanceBar(params, False, personality)  # restart in controller 1: bar 3, no crash
+    c1 = DistanceBar(params, False, personality)  # restart in sunnypilot's own cruise: bar 3, no crash
     self.assertEqual(c1.bars(personality), 3)
     self.assertEqual(int(personality), 2)
-    back = DistanceBar(params, True, personality)  # nothing was pressed in controller 1: bar 4 is back
+    back = DistanceBar(params, True, personality)  # nothing was pressed in sunnypilot's own cruise: bar 4 is back
     self.assertEqual(back.bars(personality), 4)
 
-  def test_a_personality_chosen_in_controller_1_clears_the_stored_flag(self):
-    # bar 4, mode switched to controller 1, standard (or aggressive) and then relaxed again in the settings page, mode switched back:
+  def test_a_personality_chosen_in_the_sunnypilot_cruise_clears_the_stored_flag(self):
+    # bar 4, mode switched to sunnypilot's own cruise, standard (or aggressive) and then relaxed again in the settings page, mode switched back:
     # bar 4 must not come back by itself
     for chosen in (Personality.standard, Personality.aggressive):
       params = MemParams(**{PARAM: True})
@@ -123,7 +123,7 @@ class TestDistanceBar(OpenpilotTestCase):
       back = DistanceBar(params, True, Personality.relaxed)
       self.assertEqual(back.bars(Personality.relaxed), 3, chosen)
 
-  def test_relaxed_chosen_in_controller_1_keeps_the_stored_flag(self):
+  def test_relaxed_chosen_in_the_sunnypilot_cruise_keeps_the_stored_flag(self):
     params = MemParams(**{PARAM: True})
     c1 = DistanceBar(params, False, Personality.relaxed)
     c1.personality_changed(Personality.relaxed)
@@ -305,7 +305,7 @@ class TestSelfdrivedBar4(OpenpilotTestCase):
     again.sm = FakeSM()
     self.assertEqual(published_bars(again), (4, Personality.relaxed))
 
-  def test_controller_1_keeps_the_three_bar_cycle(self):
+  def test_the_sunnypilot_cruise_keeps_the_three_bar_cycle(self):
     sd = make_selfdrived(stock_like=False)
     seen = []
     for _ in range(7):
@@ -321,7 +321,7 @@ class TestSelfdrivedBar4(OpenpilotTestCase):
       seen.append(published_bars(sd)[0])
     self.assertEqual(seen, [2, 1, 3, 2])
 
-  def test_controller_1_with_bar_4_stored_reads_bar_3(self):
+  def test_the_sunnypilot_cruise_with_bar_4_stored_reads_bar_3(self):
     sd = make_selfdrived(stock_like=False, bar4=True)
     self.assertEqual(published_bars(sd), (3, Personality.relaxed))
 

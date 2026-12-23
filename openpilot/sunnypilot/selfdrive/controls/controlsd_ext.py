@@ -123,7 +123,7 @@ class ControlsExt(ModelStateBase):
       'vTarget': icbm_src.vTarget,
     }
 
-    # controller 4's urgent braking: the planner's urgency. 0 while the planner is not alive or its message is older than URGENCY_MAX_AGE_FRAMES
+    # Stock+Model's urgent braking: the planner's urgency. 0 while the planner is not alive or its message is older than URGENCY_MAX_AGE_FRAMES
     # control frames (0.15 s, three planner periods): never a stale value
     fresh = sm.alive['longitudinalPlanSP'] and sm.frame - sm.recv_frame['longitudinalPlanSP'] <= URGENCY_MAX_AGE_FRAMES
     urgency = float(sm['longitudinalPlanSP'].urgency) if fresh else 0.0

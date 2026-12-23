@@ -1,7 +1,5 @@
 """
 Fork Features: the settings this fork adds on top of stock sunnypilot, in one panel.
-
-Each setting keeps its param key, labels, choices and enable/visibility rules from where it lived before.
 """
 from collections.abc import Callable
 
@@ -23,7 +21,7 @@ HEADER_HEIGHT = 100
 HEADER_FONT_SIZE = 42
 HINT_HEIGHT = 80
 HINT_FONT_SIZE = 36
-STOCK_LIKE_ACC_MODES = (0, 1, 3)  # HyundaiStockLikeAcc value of each button of the cruise controller selector (2 is retired)
+STOCK_LIKE_ACC_MODES = (0, 1, 3)  # HyundaiStockLikeAcc value of each button of the cruise controller selector
 
 
 class SectionHeader(Widget):
@@ -71,9 +69,8 @@ class ForkFeaturesLayout(Widget):
     self._scroller = Scroller(items, line_separator=True, spacing=0)
 
   def _initialize_items(self):
-    # Cruise: moved from Vehicle (Hyundai). HyundaiStockLikeAcc: 0 = sunnypilot, 1 = Stock Copy, 3 = Stock+Model (internally still "controller 4");
-    # buttons 0 / 1 / 2 write 0 / 1 / 3 (STOCK_LIKE_ACC_MODES). A stored bool "1" is the copy; the retired 2 and any other value
-    # show as sunnypilot (what the car does)
+    # Cruise: HyundaiStockLikeAcc 0 = sunnypilot, 1 = Stock Copy, 3 = Stock+Model (STOCK_LIKE_ACC_MODES). Any other value shows as sunnypilot
+    # (what the car does)
     self._stock_like_acc_setting = multiple_button_item_sp(
       lambda: tr("Cruise Controller (Test)"),
       "",
@@ -101,7 +98,7 @@ class ForkFeaturesLayout(Widget):
                              "20 mph. Off: engage with + or - only. Hyundai CAN/CAN-FD blended cars. Applies at the next drive."),
     )
 
-    # Steering: moved from Steering -> Customize Torque Params
+    # Steering
     self._speed_dep_toggle = toggle_item_sp(
       param="SpeedDependentTorqueToggle",
       title=lambda: tr("Speed-Dependent Self-Tune (Beta)"),
@@ -127,7 +124,7 @@ class ForkFeaturesLayout(Widget):
       label_callback=(lambda x: tr("Off") if x == 0 else f"-{friction_reduction_amount(x):.3f}"),
     )
 
-    # Radar: moved from Toggles
+    # Radar
     self._radar_tracks_setting = multiple_button_item_sp(
       lambda: tr("Radar Tracks"),
       "",
@@ -160,9 +157,7 @@ class ForkFeaturesLayout(Widget):
     ]
 
   def _torque_learner_available(self) -> bool:
-    # These settings were reachable only through Steering -> Customize Torque Params (Enforce Torque Lateral Control)
-    # and shown only while Self-Tune is on: the same gates that ui_state uses to clear them. Without them the
-    # settings are shown greyed out.
+    # The same gates that ui_state uses to clear these settings. Without them the settings are shown greyed out.
     return ui_state.params.get_bool("EnforceTorqueControl") and ui_state.params.get_bool("LiveTorqueParamsToggle")
 
   def _stock_like_acc_mode(self) -> int:
@@ -174,7 +169,7 @@ class ForkFeaturesLayout(Widget):
     self._params.put("HyundaiStockLikeAcc", STOCK_LIKE_ACC_MODES[button_index], block=True)
 
   def _update_stock_like_acc(self):
-    # shown only on a Hyundai CAN/CAN-FD blended car with alpha longitudinal available (as it was in Vehicle)
+    # shown only on a Hyundai CAN/CAN-FD blended car with alpha longitudinal available
     available = False
     if VehicleLayout.get_brand() == "hyundai":
       alpha_long_available, can_canfd_blended = hyundai_platform_flags()

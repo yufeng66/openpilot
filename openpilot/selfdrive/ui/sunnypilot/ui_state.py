@@ -247,9 +247,9 @@ class UIStateSP:
       self.params.remove("LateralJerkTorqueController")
       self.params.remove("AlphaLongitudinalEnabled")
 
-    # Speed-dep torque settings (Fork Features panel) are shown only while Enforce
-    # Torque Lateral Control and Self-Tune are on; clear them when a parent turns off
-    # so the feature cannot sit armed while its controls are unreachable.
+    # Speed-dep torque settings (Fork Features panel) can be changed only while Enforce
+    # Torque Lateral Control and Self-Tune are on (greyed out otherwise); clear them when
+    # a parent turns off so the feature cannot sit armed while its controls are locked.
     if self.params.get_bool("SpeedDependentTorqueToggle") and not (
         self.params.get_bool("EnforceTorqueControl") and self.params.get_bool("LiveTorqueParamsToggle")):
       self.params.remove("SpeedDependentTorqueToggle")

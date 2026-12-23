@@ -241,11 +241,11 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
 
     // sunnypilot car specific params
     {"HyundaiLongitudinalTuning", {PERSISTENT | BACKUP, INT, "0"}},
-    {"HyundaiStockLikeAcc", {PERSISTENT | BACKUP, INT, "0"}},  // 0 openpilot, 1 stock copy, 3 tuned + model (controller 4); 2 is retired and reads as 0 (was a BOOL: a stored "1" is the copy)
+    {"HyundaiStockLikeAcc", {PERSISTENT | BACKUP, INT, "0"}},  // 0 sunnypilot's own cruise, 1 Stock Copy, 3 Stock+Model; any other value reads as 0
     {"HyundaiStockLikeAccBar4", {PERSISTENT | BACKUP, BOOL, "0"}},  // the 4th following-distance bar of the stock-like cruise is chosen (valid while LongitudinalPersonality is relaxed)
     {"StockCruiseButtonTiming", {PERSISTENT | BACKUP, BOOL, "1"}},  // speed stalk waits 1 s (not 0.5 s) before each 5 mph step, like the car's own cruise
     {"StockCruiseButtons", {PERSISTENT | BACKUP, BOOL, "1"}},  // cruise buttons like the car's own cruise under openpilot long (blended Hyundai; main engages, pause/resume resumes), read at the drive start
-    {"HyundaiStockAccTune", {PERSISTENT | BACKUP, STRING}},  // JSON of the live tuning of the tuned controller (mode 3)
+    {"HyundaiStockAccTune", {PERSISTENT | BACKUP, STRING}},  // JSON of on/off switches for the parts of Stock+Model (mode 3)
     {"SubaruStopAndGo", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"SubaruStopAndGoManualParkingBrake", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"TeslaCoopSteering", {PERSISTENT | BACKUP, BOOL, "0"}},

@@ -49,10 +49,10 @@ def get_cruise_accel(v_cruise, v_ego, a_cruise_prev, a_target_prev, dt, a_min=A_
 class LongitudinalPlanner(LongitudinalPlannerSP):
   def __init__(self, CP, CP_SP, init_v=0.0, init_a=0.0, dt=DT_MDL):
     self.CP = CP
-    # stock-like cruise (Hyundai, fork-only): the car follows the mode in the car controller, not this plan; the plan
-    # still runs for the collision warning and the forced deceleration, so its state follows the real car
+    # stock-like cruise (Hyundai, fork-only; the param HyundaiStockLikeAcc): Stock Copy or Stock+Model, see opendbc's stock_acc. Under Stock Copy the
+    # car controller does not follow this plan; the plan still runs for the collision warning and the forced deceleration, so its state follows the car
     self.stock_like_acc = stock_like_acc_enabled(CP, CP_SP)
-    # controller 4 (HyundaiStockLikeAcc = 3): the car controller takes the lower of its own (tuned law's) request and this plan's output.
+    # Stock+Model (HyundaiStockLikeAcc = 3): the car controller takes the lower of its own (tuned law's) request and this plan's output.
     # The output is the cruise law toward the set speed, plus the driving model's own request (no accel boost) only while the model gate
     # is open, i.e. while the model plans a slowdown (stop, red light, curve, slow traffic). The mpc still runs
     self.stock_like_acc_model = stock_like_acc_model(CP, CP_SP)
@@ -213,7 +213,7 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
 
     pred_lat = math.nan
     if self.model_gate is not None:
-      # controller 4: no accel boost on the model's request (the curve offset stays). The gate's curve drop trigger reads the lateral
+      # Stock+Model: no accel boost on the model's request (the curve offset stays). The gate's curve drop trigger reads the lateral
       # acceleration that the model's path predicts (CurveSpeed's formula, its own copy: it works also when Smart Cruise Control Vision
       # replaces CurveSpeed and the curve offset is always 0)
       pred_lat = pred_lat_accel(sm['modelV2'], sm['vehicleParameters'].roll)
@@ -230,7 +230,7 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     candidate_e2e = (output_a_target_e2e, LongitudinalPlanSource.e2e, output_should_stop_e2e)
     candidates = [candidate_mpc, candidate_cruise, candidate_e2e]
     if self.stock_like_acc_model:
-      # controller 4: the cruise law toward the set speed (v_cruise is 0 under a forced slow-down, so it brakes then); the model's candidate
+      # Stock+Model: the cruise law toward the set speed (v_cruise is 0 under a forced slow-down, so it brakes then); the model's candidate
       # joins only while the gate is open. The model's shouldStop counts only then too; the cruise law's own stop only under a forced slow-down
       candidates = [candidate_cruise, candidate_e2e] if model_gate_on else [candidate_cruise]
       stop_candidates = [candidate_e2e] if model_gate_on else []
@@ -242,7 +242,7 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     self.stop_target_dist, self.stop_target_accel, self.stop_target_state = 0.0, 0.0, 0.0
     stop_candidates_extra = []
     if self.stop_rule is not None and not reset_state:
-      # controller 4, the stop-point target and the gentle early braking: only lowers the request (the minimum with the candidates above); the
+      # Stock+Model, the stop-point target and the gentle early braking: only lowers the request (the minimum with the candidates above); the
       # urgent rule below works on the new minimum. At the end of a stop it reports a stop, so LongControl holds the car (the car controller's
       # network stop hold). The model's own shouldStop counts only while the gate is open (as for the stop candidates above)
       lead = sm['radarState'].leadOne
@@ -256,7 +256,7 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
       self.stop_target_dist, self.stop_target_accel, self.stop_target_state = st.remaining, (st.a_req if st.a_req < math.inf else 0.0), float(st.state)
     held = math.inf
     if self.urgent_rule is not None and not reset_state:
-      # controller 4, urgent braking: the request (the lowest candidate, after the gate's onset) is lowered toward the model's hardest planned
+      # Stock+Model, urgent braking: the request (the lowest candidate, after the gate's onset) is lowered toward the model's hardest planned
       # braking of the next 2 s by the urgency u (0 = untouched); u also goes to the car controller, which lets the request fall faster
       lead = sm['radarState'].leadOne
       urgency, hard2 = self.urgent_rule.update(sm['modelV2'].acceleration.x, v_ego, lead.present, lead.dRel, lead.vRel, lead.vLead,
@@ -270,7 +270,7 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     if self.curve_rule is not None and self.curve_rule.steer:
       self._update_steer_table(sm)
     if self.curve_rule is not None and not reset_state:
-      # controller 4, the curve speed rule: last, as min(the request above, the rule's request), so it only lowers the final request of this frame;
+      # Stock+Model, the curve speed rule: last, as min(the request above, the rule's request), so it only lowers the final request of this frame;
       # mpc.source and the stop flags stay as they are. The driver's accelerator resets it (as for the stop rule)
       if sm['carControl'].cruiseControl.override or sm['carState'].gasPressed:
         self.curve_rule.reset()
@@ -280,7 +280,7 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     self.output_should_stop = any(should_stop for _, _, should_stop in (stop_candidates + stop_candidates_extra if self.stock_like_acc_model else candidates))
     glide = math.inf
     if self.glide is not None and not reset_state:
-      # controller 4, the glide before a planned slowdown: the last minimum, kept aside like the hold (no rule above sees its request)
+      # Stock+Model, the glide before a planned slowdown: the last minimum, kept aside like the hold (no rule above sees its request)
       lead = sm['radarState'].leadOne
       a_base = float(np.clip(min(output_a_target, held), ACCEL_MIN, ACCEL_MAX))
       glide = self.glide.update(v_ego, model_gate_on, self.model_gate.trigger, sm['modelV2'].velocity.x, lead.present, lead.dRel, a_base,

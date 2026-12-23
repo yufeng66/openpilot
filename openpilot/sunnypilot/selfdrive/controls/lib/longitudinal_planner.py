@@ -45,8 +45,8 @@ class LongitudinalPlannerSP:
 
     self.output_v_target = 0.
     self.output_a_target = 0.
-    self.urgency = 0.  # controller 4's urgent braking (stock_acc_urgency.py), set by LongitudinalPlanner; published every frame
-    self.stop_target_dist = 0.  # controller 4's stop-point target (stock_acc_stop_target.py), set by LongitudinalPlanner; published every frame
+    self.urgency = 0.  # Stock+Model's urgent braking (stock_acc_urgency.py), set by LongitudinalPlanner; published every frame
+    self.stop_target_dist = 0.  # Stock+Model's stop-point target (stock_acc_stop_target.py), set by LongitudinalPlanner; published every frame
     self.stop_target_accel = 0.
     self.stop_target_state = 0.
     self.stop_hold = StopHold()

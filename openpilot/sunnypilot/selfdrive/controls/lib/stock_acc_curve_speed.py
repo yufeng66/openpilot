@@ -1,5 +1,5 @@
 """
-Controller 4 (Stock+Model): the curve speed rule, a last resort that brakes for a curve by this car's steering limit.
+Stock+Model (HyundaiStockLikeAcc = 3): the curve speed rule, a last resort that brakes for a curve by this car's steering limit.
 
 The driving model plans sharp curves at 2.0-3.3 m/s^2 of lateral acceleration; this car's steering gives about 2.0-2.3 (12-21 twisty-road
 drives). The rule reads the model's path (the same inputs as the gate's pred_lat_accel) and asks for the braking that brings the car to the
