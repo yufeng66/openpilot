@@ -1,3 +1,40 @@
+# Personal branch for the 2023-25 Hyundai Palisade with HDA2
+
+**This is one owner's personal branch of [sunnypilot](https://github.com/sunnypilot/sunnypilot). It is not an official sunnypilot branch. Use it at your own risk.**
+
+It is made for the 2023-2025 Hyundai Palisade with Highway Driving Assist 2 (HDA2). It is developed and tested on one car: a 2023 Palisade with a comma 3X. It started from the `pal23sp-hda2` port in [bryangerlach/openpilot](https://github.com/bryangerlach/openpilot).
+
+## Use at your own risk
+
+* You are the driver. Keep your hands on the wheel and your eyes on the road, and be ready to steer and to brake at all times.
+* This branch changes without notice. A new version has been driven on one car at most before it appears here. There is no support and no warranty.
+* With sunnypilot Longitudinal Control (Alpha) on, sunnypilot controls the gas and the brake in place of the car's own cruise. The car's own automatic emergency braking is then not active.
+* No cruise controller in this branch is sure to stop for a standing car at highway speed. It can brake very late, or not at all.
+* Several settings are marked Test, Beta or Experimental. Take these words literally.
+
+## Main features
+
+The settings of this branch are in one panel: **Settings → Fork Features**.
+
+* **The Palisade with HDA2.** sunnypilot steers the car. With sunnypilot Longitudinal Control (Alpha) it also controls the gas and the brake.
+* **The car's front radar under sunnypilot Longitudinal Control.** The setting "Radar Tracks" has three values: Off, Lead Only and Full Radar. "Draw Radar Tracks" shows the tracks on the driving screen.
+* **A choice of cruise controller** (the setting "Cruise Controller (Test)"):
+  * *sunnypilot*: the normal sunnypilot cruise, unchanged.
+  * *Stock Copy*: a copy of the car's own adaptive cruise. It uses the front radar and the car's camera, not the driving model.
+  * *Stock+Model*: the car's adaptive cruise with this branch's tuning: gentler acceleration, earlier and softer braking, and other following distances. It also slows down when the driving model plans to slow down (stops, red lights, curves, slow traffic ahead), and it coasts before such a slowdown.
+* **Cruise buttons like the car's own cruise.** The main button engages at once. The pause/resume button pauses, and resumes at the stored speed. Holding the speed stalk waits 1 s before each 5 mph step.
+* **Steering that learns by speed.** "Speed-Dependent Self-Tune (Beta)" learns separate torque parameters at different speeds. "Moment-Matrix Learner (Experimental)" learns them faster. "Friction Reduction" lowers the learned friction for a smoother steering feel.
+
+Stock Copy and Stock+Model need sunnypilot Longitudinal Control (Alpha) and Radar Tracks set to Full Radar. Change these settings while the car is parked; a change applies at the next drive.
+
+## Install
+
+On the device, choose custom software and enter `installer.comma.ai/yufeng66/pal23sp-hda2`. The device builds the software at its first start, which takes several minutes.
+
+---
+
+The README of sunnypilot follows, unchanged.
+
 ![](https://user-images.githubusercontent.com/47793918/233812617-beab2e71-57b9-479e-8bff-c3931347ca40.png)
 
 ## 🌞 What is sunnypilot?
