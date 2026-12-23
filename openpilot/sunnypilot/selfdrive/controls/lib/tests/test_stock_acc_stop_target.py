@@ -584,7 +584,7 @@ class TestLeadInTheFinalMetres(unittest.TestCase):
     c = to_final_approach(v_to=3.45)
     self.assertEqual(c.m.state, S.TRUST)
     self.assertTrue(3.1 < c.v < 3.5, c.v)
-    self.assertTrue(1.0 < c.m.remaining < 7.0, c.m.remaining)
+    self.assertTrue(1.0 < c.m.out.remaining < 7.0, c.m.out.remaining)
     x0 = c.x
     for _ in range(400):
       c.step(lead=(True, 20.0 - (c.x - x0)))
@@ -616,14 +616,14 @@ class TestLeadInTheFinalMetres(unittest.TestCase):
   def test_a_lead_before_the_target_releases(self):
     for off in (-5.0, -1.0):  # rem 20: a lead at 15 m is before the target
       c = to_final_approach(v_to=8.0)
-      self.assertGreater(c.m.remaining, 10.0)
+      self.assertGreater(c.m.out.remaining, 10.0)
       self.frames(c, off)
       self.assertEqual(c.m.state, S.RELEASE, off)
 
   def test_the_margin_is_5_m(self):
     for off, released in ((4.0, True), (6.0, False)):
       c = to_final_approach(v_to=8.0)
-      self.assertTrue(c.m.remaining > 10.0)
+      self.assertTrue(c.m.out.remaining > 10.0)
       self.frames(c, off)
       self.assertEqual(c.m.state == S.RELEASE, released, off)
     # in the stop too (the distance left is then about 0 or below: the 8 m floor)
@@ -640,7 +640,7 @@ class TestLeadInTheFinalMetres(unittest.TestCase):
   def test_the_8_m_floor(self):
     for d, released in ((3.0, True), (7.5, True), (8.5, False)):
       c = to_final_approach()
-      self.assertLess(c.m.remaining, 3.0)  # (so the margin gives less than 8 m)
+      self.assertLess(c.m.out.remaining, 3.0)  # (so the margin gives less than 8 m)
       for _ in range(12):
         c.step(lead=(True, d))
         if c.m.state == S.RELEASE:

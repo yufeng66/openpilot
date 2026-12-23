@@ -27,7 +27,7 @@ on the new minimum):
   4. DONE. After a stop the module is silent until the car has moved off (REARM_V): at a stop sign the network drives away after the stop as today.
 
 The numbers come from the study of 12-19/20 and the closed-loop what-if of this build (untracked/stockacc_build/stop_target/README.txt).
-Switches (live tune HyundaiStockAccTune, read at the planner's start, params.planner_switches_from_tune): "stop_target" (steps 2 to 4) and
+Switches (live tune HyundaiStockAccTune, read at the planner's start): "stop_target" (steps 2 to 4) and
 "early_brake" (step 1), both on for controller 4. Pure Python: the logger and math only, so the tests and the replay scripts can use it alone.
 """
 import math
@@ -124,7 +124,7 @@ class StockAccStopTarget:
     self.reset()
 
   def reset(self) -> None:
-    if getattr(self, 'state', IDLE) != IDLE:
+    if self.state != IDLE:
       self._edge(IDLE, math.nan)
     self.state = IDLE
     self.odo = 0.0         # m, the car's travel since the reset (the ground frame)
@@ -140,7 +140,6 @@ class StockAccStopTarget:
     self._lead_off = 0
     self._a_mod = math.inf  # the module's request (rate limited); inf = not active
     self._dwell = 0
-    self.remaining = 0.0
     self.out.a_req = math.inf
     self.out.should_stop = False
     self.out.state = IDLE
@@ -227,7 +226,7 @@ class StockAccStopTarget:
     if st == IDLE:
       self._idle(plan, low, tq, v, lead, v_short if math.isfinite(v_short) and v_short > 0.0 else 0.0)
     elif st == EARLY or st == TRUST:
-      self._active(v, plan, low, tq, read_ok, lead)
+      self._active(v, low, read_ok, lead)
     elif st == STOP:
       self._stopped(v, lead, model_stop)
     elif st == DONE:
@@ -272,8 +271,7 @@ class StockAccStopTarget:
     out.a_req = self._a_mod if (self.state in (TRUST, STOP, RELEASE) or (self.state == EARLY and self.early_brake)) else math.inf
     out.should_stop = self.state == STOP
     out.state = self.state
-    self.remaining = (self.x_goal - p.margin - self.odo) if (self.x_goal is not None and self.state in (EARLY, TRUST, STOP)) else 0.0
-    out.remaining = self.remaining
+    out.remaining = (self.x_goal - p.margin - self.odo) if (self.x_goal is not None and self.state in (EARLY, TRUST, STOP)) else 0.0
     return out
 
   # ---- the parts
@@ -303,7 +301,7 @@ class StockAccStopTarget:
       self._trust_count = 0
       self._a_mod = math.inf
 
-  def _active(self, v, plan, low, tq, read_ok, lead) -> None:
+  def _active(self, v, low, read_ok, lead) -> None:
     p = self.p
     if lead:
       self._to(RELEASE, v)
@@ -338,8 +336,6 @@ class StockAccStopTarget:
       self._a_mod = math.inf
 
   def _to(self, state: int, v: float) -> None:
-    if state == self.state:
-      return
     old = self.state
     self.state = state
     if state == IDLE:

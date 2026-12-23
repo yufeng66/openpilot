@@ -4,15 +4,16 @@ Controller 4 (Stock+Model): the curve speed rule, a last resort that brakes for 
 The driving model plans sharp curves at 2.0-3.3 m/s^2 of lateral acceleration; this car's steering gives about 2.0-2.3 (12-21 twisty-road
 drives). The rule reads the model's path (the same inputs as the gate's pred_lat_accel) and asks for the braking that brings the car to the
 speed at which each point of the path would need at most the limit LIM_i of lateral acceleration. It ONLY LOWERS the planner's request: the
-planner sends min(its own request, the rule's request) while the rule is active. Live tune keys "curve_speed" (switch, off by default),
-"curve_speed_lat", "curve_speed_cap", "curve_speed_jerk", "curve_speed_share", "curve_speed_tol", "curve_speed_steer" (params.curve_speed_from_tune).
+planner sends min(its own request, the rule's request) while the rule is active. Live tune (planner start): the switch
+"curve_speed" (off by default).
 
 The limit of point i (12-21: this car's steering is weaker at low speed, and the points less than 0.5 s ahead are noisy). In words: a curve ahead
 is planned for the lower of LAT and SHARE of the steering; the road up to T_NEAR ahead may take TOL more, which fades out by T_FAR.
   F(v) = the learned lateral acceleration factor at the speed v, the table the steering controller uses (set_steer_table), clipped to F_MIN..F_MAX
   w_i = 1 up to t_i = T_NEAR, linear to 0 at T_FAR;  plan = min(LAT, SHARE * F(v_i));  LIM_i = min(plan * (1 + TOL * w_i), CEIL * F(v_i))
 v_i is the allowed speed itself (below), so it is solved in FIX_STEPS steps, downward from the speed that LAT * (1 + TOL * w_i) allows.
-Fallback: with "curve_speed_steer" false or without a usable table, LIM_i = LAT for every point (one fixed limit, no allowance).
+Fallback: without a usable table LIM_i = LAT for every point (one fixed limit, no allowance). This is the case on a car without the speed-dependent
+steering learner and with neural network lateral control, whose controller does not use the table.
 
 Each frame, from the path points i with 0 < t_i < LOOKAHEAD_S:
   k_i = |yaw_rate_i| / max(planned speed_i, 3); allowed speed v_i^2 = max(LIM_i + sign(yaw_rate_i) * g * roll, 0.3) / max(k_i, 1e-5)
@@ -37,6 +38,12 @@ from openpilot.common.constants import ACCELERATION_DUE_TO_GRAVITY
 from openpilot.common.swaglog import cloudlog
 from openpilot.sunnypilot.selfdrive.controls.lib.stock_acc_model_gate import DT, LOOKAHEAD_S
 
+LAT = 1.8            # m/s^2, the lateral acceleration allowed in a curve
+CAP = 2.0            # m/s^2, the strongest braking the rule asks
+JERK = 1.0           # m/s^3, the most its request changes (a faster one would only run ahead of the car: the car controller lets a braking
+                     # request fall at 1.0 m/s^3 down to 1.5 m/s^2 of braking and at 1.4 to 1.9 beyond)
+SHARE = 0.80         # the part of the car's steering (the learned lateral acceleration factor at the speed) that a curve ahead may need
+TOL = 0.10           # the part more that the road right ahead may need
 V_PLAN_MIN = 3.0     # m/s, the planned speed below which the curvature is taken at this speed
 NUM_MIN = 0.3        # m/s^2, the least lateral acceleration allowed after the bank
 K_MIN = 1e-5         # 1/m
@@ -56,7 +63,8 @@ FIX_STEPS = 5        # steps of the solution for the allowed speed
 
 
 class StockAccCurveSpeed:
-  def __init__(self, lat: float, cap: float, jerk: float, dt: float = DT, share: float = 0.80, tol: float = 0.10, steer: bool = True):
+  def __init__(self, dt: float = DT, steer: bool = True, lat: float = LAT, cap: float = CAP, jerk: float = JERK, share: float = SHARE, tol: float = TOL):
+    # steer: the caller hands over the steering table (set_steer_table); the numbers are arguments for the tests
     self.lat, self.cap, self.jerk, self.dt = lat, cap, jerk, dt
     self.share, self.tol, self.steer = share, tol, steer
     self.table: tuple[list[float], list[float]] | None = None  # the steering table in use: speeds (m/s), factors (m/s^2)
@@ -71,7 +79,7 @@ class StockAccCurveSpeed:
     return self.state != 'inactive'
 
   def reset(self) -> None:
-    if getattr(self, 'state', 'inactive') != 'inactive':
+    if self.state != 'inactive':
       self.state = 'inactive'
       self._edge(math.nan, math.nan)
     self.state = 'inactive'
@@ -94,7 +102,7 @@ class StockAccCurveSpeed:
         table = (vs, fs)
     except Exception:  # not numbers, not a list, ...
       table = None
-    self.table = table if self.steer else None
+    self.table = table
     used = self.table is not None
     if used != self._table_logged:
       self._table_logged = used

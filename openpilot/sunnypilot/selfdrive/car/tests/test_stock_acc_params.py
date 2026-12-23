@@ -16,6 +16,6 @@ class _Params:
 class TestStockAccParams(unittest.TestCase):
   def test_the_live_tune_goes_to_the_tuned_controller_only(self):
     for mode, gets_tune in [(None, False), (0, False), (1, False), (2, False), (3, True)]:
-      keys = [k for d in initialize_params(_Params({"HyundaiStockLikeAcc": mode, "HyundaiStockAccTune": '{"net_mode": 2}'})) for k in d]
+      keys = [k for d in initialize_params(_Params({"HyundaiStockLikeAcc": mode, "HyundaiStockAccTune": '{"urgent": false}'})) for k in d]
       self.assertEqual("HyundaiStockAccTune" in keys, gets_tune, mode)
       self.assertIn("HyundaiStockLikeAcc", keys)

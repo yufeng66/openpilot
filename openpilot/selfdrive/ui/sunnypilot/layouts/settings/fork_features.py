@@ -27,12 +27,11 @@ STOCK_LIKE_ACC_MODES = (0, 1, 3)  # HyundaiStockLikeAcc value of each button of 
 
 
 class SectionHeader(Widget):
-  def __init__(self, title: Callable[[], str], visible: bool | Callable[[], bool] = True):
+  def __init__(self, title: Callable[[], str]):
     super().__init__()
     self._title = title
     self._font = gui_app.font(FontWeight.BOLD)
     self._rect = rl.Rectangle(0, 0, 0, HEADER_HEIGHT)
-    self.set_visible(visible)
 
   def set_parent_rect(self, parent_rect: rl.Rectangle) -> None:
     super().set_parent_rect(parent_rect)

@@ -29,8 +29,7 @@ from openpilot.sunnypilot.selfdrive.controls.lib.stock_acc_stop_target import St
 from openpilot.sunnypilot.selfdrive.controls.lib.stock_acc_urgency import StockAccUrgency, StockAccUrgentRelease, lower_request
 from opendbc.sunnypilot.car.interfaces import get_speed_dep_config
 from opendbc.sunnypilot.car.hyundai.stock_acc import TUNE_PARAM_KEY, stock_like_acc_enabled, stock_like_acc_model
-from opendbc.sunnypilot.car.hyundai.stock_acc.params import CURVE_DROP_FRAC, CURVE_DROP_LAT, GLIDE_A, curve_drop_from_tune, curve_speed_from_tune, \
-                                                         glide_from_tune, planner_switches_from_tune, urgent_from_tune, urgent_release_from_tune
+from opendbc.sunnypilot.car.hyundai.stock_acc.params import PlannerSwitches, planner_switches_from_tune
 
 J_CRUISE_VALS = [1.6, 1.2, 0.8, 0.6]
 J_CRUISE_BP = [0., 10.0, 25., 40.]
@@ -57,25 +56,27 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     # The output is the cruise law toward the set speed, plus the driving model's own request (no accel boost) only while the model gate
     # is open, i.e. while the model plans a slowdown (stop, red light, curve, slow traffic). The mpc still runs
     self.stock_like_acc_model = stock_like_acc_model(CP, CP_SP)
-    # the gate's 'curve drop' trigger: on unless the live tune says {"curve_drop": false}; its two thresholds from the same tune (read once, at start).
-    # Test mode {"curve_lat_only": true}: the trigger needs only the predicted lateral acceleration (the gate opens for every curve above curve_drop_lat)
-    self.model_gate = StockAccModelGate(dt, *self._curve_drop()) if self.stock_like_acc_model else None
-    # controller 4's urgent braking (stock_acc_urgency.py): on unless the live tune HyundaiStockAccTune says {"urgent": false} (read once, at start)
-    self.urgent_rule = StockAccUrgency() if self.stock_like_acc_model and self._urgent_on() else None
-    # the hold and the slow rise after it (StockAccUrgentRelease): on with the rule unless the live tune says {"urgent_release": false}
-    self.urgent_release = StockAccUrgentRelease(dt) if self.urgent_rule is not None and self._urgent_release_on() else None
-    self.release_removed = 0.0  # m/s^2: what the hold and the glide (below) took off the last request (the planner's state goes on without them)
-    # controller 4's stop-point target and gentle early braking (stock_acc_stop_target.py): on unless the live tune says {"stop_target": false} /
-    # {"early_brake": false} (read once, at start); one module for both, none when both are off
-    stop_target, early_brake = self._stop_switches() if self.stock_like_acc_model else (False, False)
-    self.stop_rule = StockAccStopTarget(dt, stop_target=stop_target, early_brake=early_brake) if stop_target or early_brake else None
-    # controller 4's curve speed rule (stock_acc_curve_speed.py, a last resort): off unless the live tune says {"curve_speed": true} (read once, at
-    # start); none when off, so the planner is what it was
-    curve_speed = self._curve_speed(CP_SP) if self.stock_like_acc_model else None
-    self.curve_rule = StockAccCurveSpeed(*curve_speed[:3], dt, *curve_speed[3:]) if curve_speed is not None else None
-    # controller 4's glide before a planned slowdown (stock_acc_glide.py): on unless the live tune says {"glide": false} (read once, at start)
-    glide_on, glide_level = self._glide_tune() if self.stock_like_acc_model else (False, GLIDE_A)
-    self.glide = StockAccGlide(glide_level, dt) if glide_on else None
+    # the parts of Stock+Model, each with its own switch in the live tune HyundaiStockAccTune (read once, at start); None = switched off, or another mode
+    self.model_gate: StockAccModelGate | None = None
+    self.urgent_rule: StockAccUrgency | None = None
+    self.urgent_release: StockAccUrgentRelease | None = None
+    self.stop_rule: StockAccStopTarget | None = None
+    self.curve_rule: StockAccCurveSpeed | None = None
+    self.glide: StockAccGlide | None = None
+    if self.stock_like_acc_model:
+      switches = self._tune_switches()
+      self.model_gate = StockAccModelGate(dt, curve_drop=switches.curve_drop)
+      if switches.urgent:
+        self.urgent_rule = StockAccUrgency()
+        if switches.urgent_release:  # the hold and the slow rise after urgent braking
+          self.urgent_release = StockAccUrgentRelease(dt)
+      if switches.stop_target or switches.early_brake:  # one module for the stop-point target and the gentle early braking
+        self.stop_rule = StockAccStopTarget(dt, stop_target=switches.stop_target, early_brake=switches.early_brake)
+      if switches.curve_speed:  # the curve speed rule, a last resort
+        self.curve_rule = StockAccCurveSpeed(dt, steer=self._curve_speed_steer(CP_SP))
+      if switches.glide:  # the glide before a planned slowdown
+        self.glide = StockAccGlide(dt)
+    self.release_removed = 0.0  # m/s^2: what the hold and the glide took off the last request (the planner's state goes on without them)
     self.mpc = LongitudinalMpc(dt=dt)
     LongitudinalPlannerSP.__init__(self, self.CP, CP_SP, self.mpc)
     self.fcw = False
@@ -93,66 +94,22 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     self.j_desired_trajectory = np.zeros(CONTROL_N)
 
   @staticmethod
-  def _urgent_on() -> bool:
-    try:
-      return urgent_from_tune(Params().get(TUNE_PARAM_KEY))
-    except Exception:  # the car must drive: a param that cannot be read is the default (on)
-      cloudlog.exception("stock-like cruise: urgent braking switch unreadable, default on")
-      return True
-
-  @staticmethod
-  def _urgent_release_on() -> bool:
-    try:
-      return urgent_release_from_tune(Params().get(TUNE_PARAM_KEY))
-    except Exception:  # the car must drive: a param that cannot be read is the default (on)
-      cloudlog.exception("stock-like cruise: urgent release switch unreadable, default on")
-      return True
-
-  @staticmethod
-  def _glide_tune() -> tuple[bool, float]:
-    try:
-      return glide_from_tune(Params().get(TUNE_PARAM_KEY))
-    except Exception:  # the car must drive: a param that cannot be read is the default (on)
-      cloudlog.exception("stock-like cruise: glide tune unreadable, default on")
-      return True, GLIDE_A
-
-  @staticmethod
-  def _stop_switches() -> tuple[bool, bool]:
+  def _tune_switches() -> PlannerSwitches:
     try:
       return planner_switches_from_tune(Params().get(TUNE_PARAM_KEY))
-    except Exception:  # the car must drive: a param that cannot be read is the default (both on)
-      cloudlog.exception("stock-like cruise: stop target switches unreadable, default on")
-      return True, True
+    except Exception:  # the car must drive: a param that cannot be read gives the defaults
+      cloudlog.exception("stock-like cruise: live tune unreadable, defaults")
+      return PlannerSwitches()
 
   @staticmethod
-  def _curve_drop() -> tuple[bool, float, float, bool]:
+  def _curve_speed_steer(CP_SP) -> bool:
+    """whether the curve speed rule reads the learned steering table. With neural network lateral control the steering controller does not use the
+    table: then the rule does not either, and keeps its one fixed limit"""
     try:
-      on, frac, lat, lat_only, problems = curve_drop_from_tune(Params().get(TUNE_PARAM_KEY))
-    except Exception:  # the car must drive: a param that cannot be read is the default (on, default thresholds, no test mode)
-      cloudlog.exception("stock-like cruise: model gate curve drop tune unreadable, default on")
-      return True, CURVE_DROP_FRAC, CURVE_DROP_LAT, False
-    if problems:
-      cloudlog.error({"event": "stock-like cruise model gate tune", "problems": problems})
-    return on, frac, lat, lat_only
-
-  @staticmethod
-  def _curve_speed(CP_SP) -> tuple[float, float, float, float, float, bool] | None:
-    """(lat, cap, jerk, share, tol, steer) of the curve speed rule, None when it is off"""
-    try:
-      on, lat, cap, jerk, share, tol, steer, problems = curve_speed_from_tune(Params().get(TUNE_PARAM_KEY))
-    except Exception:  # a param that cannot be read: off (the rule is a test feature that only adds braking)
-      cloudlog.exception("stock-like cruise: curve speed tune unreadable, off")
-      return None
-    try:
-      # with neural network lateral control the steering controller does not use the speed table: then the rule does not either
-      if Params().get_bool("NeuralNetworkLateralControl") and CP_SP.neuralNetworkLateralControl.model.path not in (MOCK_MODEL_PATH, ''):
-        steer = False
+      return not (Params().get_bool("NeuralNetworkLateralControl") and CP_SP.neuralNetworkLateralControl.model.path not in (MOCK_MODEL_PATH, ''))
     except Exception:  # not readable: the rule stays on with its one fixed limit (it must not go off for this)
       cloudlog.exception("stock-like cruise: curve speed, neural network lateral control unreadable, fixed limit")
-      steer = False
-    if problems:
-      cloudlog.error({"event": "stock-like cruise curve speed tune", "problems": problems})
-    return (lat, cap, jerk, share, tol, steer) if on else None
+      return False
 
   def _update_steer_table(self, sm) -> None:
     """hands the learned lateral acceleration factor by speed to the curve speed rule, built as the steering controller builds its table

@@ -35,10 +35,10 @@ CarControlSP.urgency (controlsd_ext.py, 0 when the planner message is old), wher
 
 After the rule: StockAccUrgentRelease holds the lowered request for a moment and then lets it rise slowly, because u flickers (21 of 26
 returns on the logged drives came within 0.3 s) and each flicker was a dip: brake, let go, brake again. It only delays the let-go: its
-output is never above its input, and u goes out unchanged. Its own switch is the key "urgent_release" (params.urgent_release_from_tune).
+output is never above its input, and u goes out unchanged. Its own switch is the key "urgent_release" of the live tune.
 
-Constants are code constants (no live tune of the numbers). The one switch is the key "urgent" of the live tune HyundaiStockAccTune
-({"urgent": false} = off; read at start, see params.urgent_from_tune). Pure Python; no imports but math, so the tests and the replay
+Constants are code constants. The switch of the rule is the key "urgent" of the live tune HyundaiStockAccTune ({"urgent": false} = off, and the
+hold after it is then off too; read at start, see params.planner_switches_from_tune). Pure Python; no imports but math, so the tests and the replay
 scripts can use it alone.
 """
 import math
@@ -63,7 +63,6 @@ A_L_MIN = 1.0    # m/s^2, the least deceleration that the stopping lead is assum
 A_L_BRAKING = 0.3  # m/s^2: the lead counts as braking above this deceleration
 A_L_MAX = 8.0    # m/s^2: the lead's deceleration counts up to this
 TAU1 = 2.0       # s: the request reaches toward the hardest planned acceleration within this time
-GAIN = 1.0       # the request uses GAIN * (hardest planned accel within TAU1)
 RELEASE_HOLD_S = 0.3  # s: the lowered request is held this long after its lowest value (it covers 21 of the 26 measured returns)
 RELEASE_RATE = 1.0    # m/s^3: then the request rises at most this fast (the user's limit for the curve speed rule)
 RELEASE_V_MIN = 4.0   # m/s: no hold below this speed (it must not reach the end of a stop)
@@ -118,7 +117,7 @@ def hard2_of(plan_a) -> float:
   for i in BOUND_IDX:
     if plan_a[i] < cap:
       cap = plan_a[i]
-  return GAIN * cap
+  return cap
 
 
 def lower_request(a: float, hard2: float, u: float) -> float:

@@ -1,13 +1,10 @@
 """
 Urgent braking of controller 4, planner side (stock_acc_urgency.py): the hardness window and its discount, the two-frame persistence with
 the instant release, the spectrum, the radar confirmation (lead / steady lead / no lead / lead beyond 160 m), the lowered request (anchored on
-the planner's own request: u = 0 changes nothing, small u changes little, never raises) and the handling of unusable input. The equivalence with
-the study's reference (urg.py) and the cross-read's independent code (xu.py) on every model frame of the Crumbly Cheddar drives is the script
-untracked/stockacc_build/urgent_impl/equiv_check.py (max difference 0 on 272227 frames).
+the planner's own request: u = 0 changes nothing, small u changes little, never raises) and the handling of unusable input.
 """
 import math
 import unittest
-from pathlib import Path
 
 import numpy as np
 
@@ -255,30 +252,6 @@ class TestLowerRequest(unittest.TestCase):
     self.assertAlmostEqual(hard2, -3.0, places=9)
     self.assertEqual(m.hard2, hard2)
 
-  def test_golden_vectors_of_the_cross_read(self):
-    """the independent implementation of the cross-read (xread/xu.py) on 4 windows of real drives: frames are consecutive, the persistence state starts
-    at the first frame of each window. u must agree (the golden u is for LEAD_MAX 90 m: windows with a lead beyond 90 m can differ, so the radar
-    state is cut at 90 m for this check); hard2 is checked against the plan."""
-    # the data is in the repo's untracked/ folder (never committed), found from this file's place: <repo>/openpilot/sunnypilot/selfdrive/controls/lib/tests.
-    # The test skips on a checkout (or a machine) that does not have the folder.
-    g = Path(__file__).resolve().parents[6] / 'untracked' / 'stockacc_build' / 'urgent' / 'xread' / 'golden_urgent.npz'
-    if not g.exists():
-      self.skipTest('golden vectors not on this machine')
-    z = np.load(g)
-    for r in ('000001f4', '000001e7', '000001ef', '000001e8'):
-      m = StockAccUrgency()
-      n = len(z[f'{r}_t'])
-      us = np.zeros(n)
-      for k in range(n):
-        d = float(z[f'{r}_d'][k])
-        pres = bool(z[f'{r}_present'][k]) and d < 90.0  # the golden file was made with LEAD_MAX 90: a lead beyond it counts as none
-        us[k], hard2 = m.update(z[f'{r}_A'][k].tolist(), float(z[f'{r}_v'][k]), pres, d, float(z[f'{r}_vrel'][k]), float(z[f'{r}_vlead'][k]),
-                                float(z[f'{r}_alead'][k]))
-        if us[k] > 0:
-          self.assertAlmostEqual(hard2, float(np.min(z[f'{r}_A'][k][:15])), places=6)
-      # the first frame of a window has no history here (-inf by design): skip it
-      np.testing.assert_allclose(us[1:], z[f'{r}_u'][1:], atol=1e-6)
-
 
 class TestUnusableInput(unittest.TestCase):
   def test_short_or_nan_plan_gives_nothing_and_clears_the_history(self):
@@ -315,7 +288,7 @@ class TestKeepsOldNumbers(unittest.TestCase):
 
   def test_constants(self):
     self.assertEqual((S.T_LO, S.T_HI, S.LAM, S.N_ATT, S.S0, S.S1), (0.5, 3.5, 0.15, 2, 1.6, 3.0))
-    self.assertEqual((S.C_LO, S.C_NOLEAD, S.R0, S.R1, S.LEAD_MAX, S.TAU1, S.GAIN, S.D0, S.A_L_MIN), (0.3, 0.6, 0.5, 1.5, 160.0, 2.0, 1.0, 4.0, 1.0))
+    self.assertEqual((S.C_LO, S.C_NOLEAD, S.R0, S.R1, S.LEAD_MAX, S.TAU1, S.D0, S.A_L_MIN), (0.3, 0.6, 0.5, 1.5, 160.0, 2.0, 4.0, 1.0))
 
 
 if __name__ == "__main__":

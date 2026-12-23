@@ -34,11 +34,17 @@ def expected_need(v_ego, v, k, t_curve, roll=0.0, lat=1.8, sign=1.0):
 
 
 def rule(**kw):
-  return StockAccCurveSpeed(kw.pop('lat', 1.8), kw.pop('cap', 2.0), kw.pop('jerk', 1.0), **kw)
+  return StockAccCurveSpeed(**kw)
 
 
 def run(r, n, m, v_ego=20.0, a_ego=0.0, a_other=0.5, roll=0.0):
   return [r.update(m, roll, v_ego, a_ego, a_other) for _ in range(n)]
+
+
+class TestConstants(unittest.TestCase):
+  def test_the_numbers_of_the_rule(self):
+    r = StockAccCurveSpeed()
+    self.assertEqual((r.lat, r.cap, r.jerk, r.share, r.tol, r.steer, r.dt), (1.8, 2.0, 1.0, 0.80, 0.10, True, 0.05))
 
 
 class TestGeometry(unittest.TestCase):
@@ -468,9 +474,6 @@ class TestSteeringLimit(unittest.TestCase):
         self.assertFalse(info.call_args[0][0]['steer'])
         self.assertIsNone(r.table)
         self.assertEqual(out(r), base)
-    r = steer_rule(steer=False)
-    self.assertIsNone(r.table)
-    self.assertEqual(out(r), base)
     self.assertNotEqual([x[2] for x in out(steer_rule())], [x[2] for x in base])
 
   def test_absurd_input_does_not_raise(self):

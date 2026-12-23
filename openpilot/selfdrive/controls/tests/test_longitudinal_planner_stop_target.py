@@ -93,7 +93,7 @@ class TestWiring(unittest.TestCase):
         self.assertEqual(a.output_should_stop, b.output_should_stop)
 
   def test_the_switches(self):
-    for tune, has, st, eb in ((None, True, True, True), ('{"net_mode": 2}', True, True, True), ('{"stop_target": false}', True, False, True),
+    for tune, has, st, eb in ((None, True, True, True), ('{"glide": true}', True, True, True), ('{"stop_target": false}', True, False, True),
                               ('{"early_brake": false}', True, True, False), ('{"stop_target": false, "early_brake": false}', False, False, False),
                               ('not json', True, True, True), ('{"stop_target": 1}', True, True, True)):
       with self.subTest(tune=tune):
@@ -261,7 +261,7 @@ class TestWiring(unittest.TestCase):
     self.assertEqual(msg.stopTargetState, d.p.stop_target_state)
     self.assertGreater(msg.stopTargetDist, 1.0)
     self.assertLess(msg.stopTargetAccel, -0.3)
-    self.assertAlmostEqual(msg.stopTargetDist, d.p.stop_rule.remaining, places=3)
+    self.assertAlmostEqual(msg.stopTargetDist, d.p.stop_rule.out.remaining, places=3)
     q = make(3)
     q.update(make_sm())
     sent.clear()

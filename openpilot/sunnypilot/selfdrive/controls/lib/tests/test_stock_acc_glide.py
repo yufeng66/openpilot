@@ -31,12 +31,12 @@ class TestStockAccGlide(unittest.TestCase):
     self.assertEqual(StockAccGlide().update(12.0, True, 'deep', [], False, 0.0, 0.0, False), INF)  # no plan
 
   def test_the_fall_and_the_level(self):
-    g = StockAccGlide(0.4)
+    g = StockAccGlide()
     x = [step(g, base=0.2) for _ in range(40)]
     self.assertAlmostEqual(x[0], 0.15)  # from the planner's own request at 1.0 m/s^3
-    np.testing.assert_allclose(np.diff(x[:12]), -0.05, atol=1e-9)
-    self.assertEqual(x[-1], -0.4)
-    self.assertEqual(step(StockAccGlide(0.4), base=-1.0), -0.4)  # the planner already brakes harder: at the level, hidden
+    np.testing.assert_allclose(np.diff(x[:10]), -0.05, atol=1e-9)
+    self.assertEqual((S.LEVEL, x[-1]), (0.30, -0.30))
+    self.assertEqual(step(StockAccGlide(), base=-1.0), -0.30)  # the planner already brakes harder: at the level, hidden
 
   def test_the_cap_and_no_second_glide_in_the_same_opening(self):
     g = StockAccGlide()

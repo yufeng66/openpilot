@@ -6,14 +6,14 @@ Why: before a stop the driver lifts off the accelerator early (about 100 to 110 
 (study of 2026-12-22, untracked/c3x_logs_2026-12-22/analysis_glide_lag). The model gate (stock_acc_model_gate.py, trigger 'deep') sees the
 planned slowdown about 1 s before the model's own request brakes. The glide uses that time.
 
-What it does: a light request of -level (default 0.30 m/s^2, live tune "glide_a") from the moment the gate shows a deep plan. The planner takes
+What it does: a light request of -LEVEL (0.30 m/s^2) from the moment the gate shows a deep plan. The planner takes
 the lowest of its own request, the hold after urgent braking and this one as its last step, so the glide can only lower what is sent. All other
 rules (the gate, the stop target, urgent braking, the curve speed rule) do not see its request; they see only a slower car. The one exception: the
 stop target's arming test gets `short` (below).
 
   start  the gate is open with the trigger 'deep', the plan's lowest speed is below the car's speed by more than the gate's own opening margin,
          no lead nearer than LEAD_D, the speed is in V_MIN .. V_MAX, and the glide has not used up TAKE_MAX in this opening of the gate
-  on     the request falls from the planner's own request at FALL_JERK to -level and stays there
+  on     the request falls from the planner's own request at FALL_JERK to -LEVEL and stays there
   end    the plan is outside the gate's keep margin, or the gate is closed, for PLAN_OFF_S; a lead for LEAD_ON_S; the speed is below V_END; or
          the glide has taken TAKE_MAX. The request then rises at RISE_JERK until it meets the planner's own request: no jump
   clear  the driver's accelerator (or override) and every reset of the planner remove it at once
@@ -32,16 +32,16 @@ the glide keeps `short`, how much slower the car is because of glides, at the sa
 speed in the arming test of its rule H, and nowhere else. It outlives the gate and the cap: a plan that leaves and comes back finds the same slower
 car. The driver's accelerator, a reset and a standstill clear it.
 
-Switches (live tune HyundaiStockAccTune, read at the planner's start, params.glide_from_tune): "glide" (on by default) and "glide_a". Pure Python:
+Switch (live tune HyundaiStockAccTune, read at the planner's start): "glide" (on by default). Pure Python:
 the gate's margins, the logger and math only, so the tests and the replay scripts can use it alone.
 """
 import math
 
-from opendbc.sunnypilot.car.hyundai.stock_acc.params import GLIDE_A
 from openpilot.common.swaglog import cloudlog
 from openpilot.sunnypilot.selfdrive.controls.lib.stock_acc_model_gate import KEEP_ABS, KEEP_FRAC, OPEN_ABS, OPEN_FRAC, StockAccModelGate
 
 DT = 0.05          # the planner's step (DT_MDL)
+LEVEL = 0.30       # m/s^2, the level of the glide: about the car's own slowing with the pedals released
 V_MIN = 8.0        # m/s, a glide starts only above this speed (2 m/s above the arming speed of the early braking) ...
 V_MAX = 18.0       # m/s, ... and not above this one (the early braking's own upper limit)
 TAKE_MAX = 1.5     # m/s, the most speed that the glide may take in one opening of the gate
@@ -58,8 +58,7 @@ SHORT_MAX = 2.0    # m/s, the most that `short` may be: without a limit the earl
 class StockAccGlide:
   """Call update() once per planner frame while the planner is engaged, reset() when it is not."""
 
-  def __init__(self, level: float = GLIDE_A, dt: float = DT):
-    self.level = level
+  def __init__(self, dt: float = DT):
     self.dt = dt
     self.plan_off_n = round(PLAN_OFF_S / dt)
     self.lead_on_n = round(LEAD_ON_S / dt)
@@ -114,11 +113,11 @@ class StockAccGlide:
         self.active = True
         self._plan_off = 0
         # from the planner's own request (or from the rise of an earlier glide): no step. When that is deeper than the level the glide is hidden
-        self.request = min(self.request, max(a_base, -self.level))
+        self.request = min(self.request, max(a_base, -LEVEL))
         self._log(True, '', v)
 
     if self.active:
-      self.request = max(-self.level, self.request - FALL_JERK * self.dt)
+      self.request = max(-LEVEL, self.request - FALL_JERK * self.dt)
     elif self.request < math.inf:
       self.request += RISE_JERK * self.dt
       if self.request >= a_base:

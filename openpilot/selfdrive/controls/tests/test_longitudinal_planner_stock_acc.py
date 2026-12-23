@@ -7,6 +7,7 @@ slow-down (driver monitoring) the cruise law brakes in both states. The lead opt
 test sets its candidate directly.
 """
 import copy
+import json
 import sys
 import types
 import unittest
@@ -261,7 +262,7 @@ class TestUrgentBraking(unittest.TestCase):
     self.assertEqual(ACCEL_MIN, -3.5)
 
   def test_the_kill_switch(self):
-    for tune, on in ((None, True), ('{"net_mode": 2}', True), ('{"urgent": false}', False), ('{"net_mode": 2, "urgent": false}', False)):
+    for tune, on in ((None, True), ('{"glide": true}', True), ('{"urgent": false}', False), ('{"glide": true, "urgent": false}', False)):
       with self.subTest(tune=tune):
         p = self.run_hard(3, tune=tune)
         self.assertEqual(p.urgent_rule is not None, on)
@@ -507,15 +508,6 @@ class TestUrgentRelease(unittest.TestCase):
     with mock.patch.object(lp, 'Params', side_effect=RuntimeError("no params")):
       self.assertIsNotNone(planner(3).urgent_release)
 
-  def test_the_reader_and_the_card_side(self):
-    for text in (None, "", b"", "{}", "not json", "[1]", "null", b"\xff\xfe", "{" * 5000, 5, '{"urgent_release": "false"}', '{"urgent_release": null}'):
-      self.assertIs(P.urgent_release_from_tune(text), True, repr(text)[:40])
-    for text in ('{"urgent_release": false}', b'{"urgent_release": false, "curve_speed": true}'):
-      self.assertIs(P.urgent_release_from_tune(text), False)
-      with mock.patch.object(P.carlog, 'error') as err:
-        self.assertEqual(P.apply_live_tune(P.TUNED_PARAMS, text), P.TUNED_PARAMS)  # the car controller accepts the key and changes nothing
-      err.assert_not_called()
-
 
 class TestGlide(unittest.TestCase):
   """the glide before a planned slowdown (StockAccGlide): on by default in mode 3, off with {"glide": false}"""
@@ -527,14 +519,13 @@ class TestGlide(unittest.TestCase):
     p.v_desired_filter.x = 12.0  # engaged at the car's speed
     return p
 
-  def test_the_switch_and_the_level(self):
-    for tune, level in ((None, P.GLIDE_A), ('{"glide_a": 0.5}', 0.5), ('{"glide_a": 0.9}', P.GLIDE_A), ('{"glide": false}', None)):
-      p = self.planner(tune)
-      self.assertEqual(p.glide.level if p.glide is not None else None, level)
+  def test_the_switch(self):
+    for tune, on in ((None, True), ('{"glide": true}', True), ('{"glide": 0}', True), ('{"glide": false}', False)):
+      self.assertEqual(self.planner(tune).glide is not None, on, tune)
     for mode in (0, 1):
       self.assertIsNone(self.planner(mode=mode).glide)
     with mock.patch.object(lp, 'Params', side_effect=RuntimeError("no params")):
-      self.assertEqual(planner(3).glide.level, P.GLIDE_A)
+      self.assertIsNotNone(planner(3).glide)
 
   def approach(self, tune=None, short=True, gap=None, v0=8.5, xs=150.0, a_model=-0.2, late=30.0, v_low=2.6):
     """a car (lag 0.5 s) drives to a stop place xs m ahead. The plan slows to a roll of v_low there and shows the stop only from `late` m on; the model
@@ -888,9 +879,53 @@ class TestPlannerModes(unittest.TestCase):
     self.assertEqual(plan.longitudinalPlanSource, Source.cruise)
 
 
+class TestTuneSwitches(unittest.TestCase):
+  """the live tune in the planner: seven switches, and nothing else of it changes the planner"""
+  DEFAULTS = {'urgent': True, 'urgent_release': True, 'stop_target': True, 'early_brake': True, 'curve_drop': True, 'curve_speed': False, 'glide': True}
+
+  @staticmethod
+  def parts(tune, **patch):
+    """what the planner has for this tune, by the name of the switch"""
+    with mock.patch.object(lp, 'Params', **patch) as params:
+      params.return_value.get.return_value = tune
+      params.return_value.get_bool.return_value = False
+      p = planner(3)
+    return {'urgent': p.urgent_rule is not None, 'urgent_release': p.urgent_release is not None, 'stop_target': p.stop_rule.stop_target,
+            'early_brake': p.stop_rule.early_brake, 'curve_drop': p.model_gate.curve_drop, 'curve_speed': p.curve_rule is not None,
+            'glide': p.glide is not None}
+
+  def test_each_switch_works_alone(self):
+    self.assertEqual(self.parts(None), self.DEFAULTS)
+    for key in self.DEFAULTS:
+      for value in (False, True):
+        want = {**self.DEFAULTS, key: value}
+        want['urgent_release'] = want['urgent_release'] and want['urgent']  # (there is nothing to hold without the rule)
+        self.assertEqual(self.parts(json.dumps({key: value})), want, (key, value))
+
+  def test_a_tune_that_cannot_be_read_gives_the_defaults(self):
+    for tune in ('not json', '[1]', '{"glide": false', '{"glide": NaN}', b'\xff'):
+      self.assertEqual(self.parts(tune), self.DEFAULTS, tune)
+    self.assertEqual(self.parts(None, side_effect=RuntimeError("no params")), self.DEFAULTS)
+
+  def test_a_removed_number_key_is_an_unknown_key(self):
+    # the numbers of earlier builds: one error line each, the numbers stay, and the rest of the tune applies
+    removed = {'glide_a': 0.5, 'curve_drop_frac': 0.2, 'curve_drop_lat': 1.5, 'curve_lat_only': True, 'curve_speed_lat': 2.0, 'curve_speed_cap': 1.5,
+               'curve_speed_jerk': 0.5, 'curve_speed_share': 0.9, 'curve_speed_tol': 0.0, 'curve_speed_steer': False}
+    for key in (*removed, 'nope'):
+      with mock.patch.object(P.carlog, 'error') as err:
+        got = self.parts(json.dumps({key: removed.get(key, 1), 'curve_speed': True, 'glide': False}))
+      self.assertEqual(got, {**self.DEFAULTS, 'curve_speed': True, 'glide': False}, key)
+      self.assertEqual([(c.args[0]['key'], c.args[0]['reason']) for c in err.call_args_list], [(key, 'unknown key')])
+    with mock.patch.object(lp, 'Params') as params:
+      params.return_value.get.return_value = json.dumps({**removed, 'curve_speed': True})
+      params.return_value.get_bool.return_value = False
+      r = planner(3).curve_rule
+    self.assertEqual((r.lat, r.cap, r.jerk, r.share, r.tol, r.steer), (1.8, 2.0, 1.0, 0.80, 0.10, True))
+
+
 class TestCurveDrop(unittest.TestCase):
   """controller 4's model gate, trigger 'curve drop': the planner hands it the lateral acceleration that the model's path predicts, and reads the
-  switch and the two thresholds from the live tune at its start"""
+  switch from the live tune at its start"""
 
   def planner(self, tune=None, mode=3, **patch):
     with mock.patch.object(lp, 'Params', **patch) as P:
@@ -906,7 +941,7 @@ class TestCurveDrop(unittest.TestCase):
 
   def test_it_opens_the_gate_on_a_curve_ahead(self):
     p = self.planner()
-    self.assertEqual((p.model_gate.curve_drop, p.model_gate.curve_drop_frac, p.model_gate.curve_drop_lat), (True, 0.08, 2.2))
+    self.assertTrue(p.model_gate.curve_drop)
     for _ in range(p.model_gate.open_n):
       p.update(self.curve_sm())
     self.assertTrue(p.model_gate.on)
@@ -936,36 +971,8 @@ class TestCurveDrop(unittest.TestCase):
       self.assertEqual(p.output_should_stop, q.output_should_stop)
     self.assertIsNotNone(self.planner('{"stop_target": false}').model_gate.curve_drop)
 
-  def test_the_thresholds_come_from_the_tune_and_are_clamped(self):
-    p = self.planner('{"curve_drop_frac": 0.2, "curve_drop_lat": 2.5}')
-    self.assertEqual((p.model_gate.curve_drop_frac, p.model_gate.curve_drop_lat), (0.2, 2.5))
-    for _ in range(20):
-      p.update(self.curve_sm())  # 2.4 < 2.5 and a drop of 3 < 0.2 * 20
-    self.assertFalse(p.model_gate.on)
-    with mock.patch.object(lp.cloudlog, 'error') as err:
-      p = self.planner('{"curve_drop_frac": 0.9, "curve_drop_lat": "x"}')
-    self.assertEqual(err.call_count, 1)  # one line for both
-    self.assertEqual((p.model_gate.curve_drop, p.model_gate.curve_drop_frac, p.model_gate.curve_drop_lat), (True, 0.35, 2.2))
-
-  def test_an_unreadable_param_gives_the_defaults(self):
-    p = self.planner(side_effect=RuntimeError("no params"))
-    self.assertEqual((p.model_gate.curve_drop, p.model_gate.curve_drop_frac, p.model_gate.curve_drop_lat), (True, 0.08, 2.2))
-    self.assertFalse(p.model_gate.curve_lat_only)
-
-  def test_the_test_mode_curve_lat_only(self):
-    # {"curve_lat_only": true, "curve_drop_lat": 1.5}: a curve of 1.6 m/s^2 ahead opens the gate with no planned drop at all
-    self.assertFalse(self.planner().model_gate.curve_lat_only)
-    p, q = self.planner('{"curve_lat_only": true, "curve_drop_lat": 1.5}'), self.planner('{"curve_drop_lat": 1.5}')
-    for _ in range(p.model_gate.open_n):
-      p.update(self.curve_sm(yaw_rate=0.08, drop=0.0))
-      q.update(self.curve_sm(yaw_rate=0.08, drop=0.0))
-    self.assertTrue(p.model_gate.on)
-    self.assertEqual(p.model_gate.trigger, 'curve lat')
-    self.assertFalse(q.model_gate.on)  # off (the default): the drop is still needed
-    r = self.planner('{"curve_lat_only": true, "curve_drop": false}')
-    for _ in range(20):
-      r.update(self.curve_sm(yaw_rate=0.12, drop=0.0))
-    self.assertFalse(r.model_gate.on)
+  def test_an_unreadable_param_leaves_it_on(self):
+    self.assertTrue(self.planner(side_effect=RuntimeError("no params")).model_gate.curve_drop)
 
   def test_modes_0_1_have_no_gate(self):
     for mode in (0, 1):
@@ -988,7 +995,7 @@ class TestCurveSpeedRule(unittest.TestCase):
     return sm
 
   def test_off_by_default_and_off_is_the_planner_of_today(self):
-    for tune in (None, '{"curve_speed": false}', '{"curve_speed_lat": 1.5}'):
+    for tune in (None, '{"curve_speed": false}'):
       with self.subTest(tune=tune):
         p, q = self.planner(tune), self.planner(tune)
         self.assertIsNone(p.curve_rule)
@@ -1014,9 +1021,7 @@ class TestCurveSpeedRule(unittest.TestCase):
     self.assertLess(outs[-1][0], 0.0)
     self.assertLessEqual(max(abs(d) for d in np.diff([a for a, _ in outs[4:]])), 0.05 + 1e-6)  # the jerk limit
 
-  def test_the_tune_values_and_an_unreadable_param(self):
-    p = self.planner('{"curve_speed": true, "curve_speed_lat": 2.0, "curve_speed_cap": 9, "curve_speed_jerk": 0.5}')
-    self.assertEqual((p.curve_rule.lat, p.curve_rule.cap, p.curve_rule.jerk), (2.0, 2.5, 0.5))
+  def test_an_unreadable_param(self):
     self.assertIsNone(self.planner(side_effect=RuntimeError("no params")).curve_rule)
 
   def test_reset_and_the_accelerator_reset_it(self):
@@ -1117,28 +1122,26 @@ class TestCurveSpeedRule(unittest.TestCase):
         self.assertIsNotNone(p.curve_rule.table)
         p.update(self.torque_sm(**kw))
         self.assertIsNone(p.curve_rule.table)
-    # the switch, and neural network lateral control (its controller does not use the table)
-    p = self.planner('{"curve_speed": true, "curve_speed_steer": false, "curve_speed_share": 0.1, "curve_speed_tol": 1}')
-    self.assertEqual((p.curve_rule.share, p.curve_rule.tol, p.curve_rule.steer), (0.60, 0.20, False))
-    p.update(self.torque_sm())
-    self.assertIsNone(p.curve_rule.table)
+    # neural network lateral control (its controller does not use the table)
     for on, path, steer in ((True, 'X.json', False), (True, lp.MOCK_MODEL_PATH, True), (False, 'X.json', True)):
       with mock.patch.object(lp, 'Params') as P:
-        P.return_value.get.return_value = '{"curve_speed": true}'
         P.return_value.get_bool.return_value = on
         CP_SP = structs.CarParamsSP()
         CP_SP.neuralNetworkLateralControl.model.path = path
-        self.assertEqual(lp.LongitudinalPlanner._curve_speed(CP_SP)[-1], steer)
-    # a neural network setting that cannot be read: the rule stays ON with its one fixed limit; a tune that cannot be read: off, as before
+        self.assertEqual(lp.LongitudinalPlanner._curve_speed_steer(CP_SP), steer)
+    with mock.patch.object(lp.LongitudinalPlanner, '_curve_speed_steer', return_value=False):
+      p = self.planner('{"curve_speed": true}')
+    p.update(self.torque_sm())
+    self.assertFalse(p.curve_rule.steer)
+    self.assertIsNone(p.curve_rule.table)
+    # a neural network setting that cannot be read: the rule stays ON with its one fixed limit
     with mock.patch.object(lp, 'Params') as P:
       P.return_value.get.return_value = '{"curve_speed": true}'
       P.return_value.get_bool.side_effect = RuntimeError("no param")
-      self.assertEqual(lp.LongitudinalPlanner._curve_speed(structs.CarParamsSP()), (1.8, 2.0, 1.0, 0.80, 0.10, False))
+      self.assertIs(planner(3).curve_rule.steer, False)
       P.return_value.get_bool.side_effect = None
       P.return_value.get_bool.return_value = True
-      self.assertEqual(lp.LongitudinalPlanner._curve_speed(None)[-1], False)  # (no CarParamsSP to read the model path from)
-      P.return_value.get.side_effect = RuntimeError("no param")
-      self.assertIsNone(lp.LongitudinalPlanner._curve_speed(structs.CarParamsSP()))
+      self.assertFalse(lp.LongitudinalPlanner._curve_speed_steer(None))  # (no CarParamsSP to read the model path from)
 
   def test_the_table_lowers_the_request_in_a_slow_curve(self):
     def out(tune, **kw):
@@ -1146,9 +1149,8 @@ class TestCurveSpeedRule(unittest.TestCase):
       for _ in range(40):
         p.update(self.torque_sm(sm=self.sharp_sm(v=14.0, yaw_rate=0.28, t_curve=3.0), **kw))
       return p.output_a_target
-    on, off = out('{"curve_speed": true}'), out('{"curve_speed": true, "curve_speed_steer": false}')
-    self.assertLess(on, off - 0.05)
-    self.assertEqual(out('{"curve_speed": true}', useParams=False), off)
+    on, fixed = out('{"curve_speed": true}'), out('{"curve_speed": true}', useParams=False)
+    self.assertLess(on, fixed - 0.05)
 
   def test_the_plans_valid_flag_does_not_depend_on_the_table(self):
     # plannerd's own SubMaster arguments: with every other service alive and valid, all_checks is true without the new message, and with an invalid one

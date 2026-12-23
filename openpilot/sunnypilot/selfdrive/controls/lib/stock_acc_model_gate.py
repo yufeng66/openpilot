@@ -11,13 +11,11 @@ drops modestly below the speed of the car. A stop, queue or slow-traffic plan dr
   deep   the lowest planned speed from ~1 s to 10 s is below the car's speed by more than max(OPEN_ABS, OPEN_FRAC * v), held for OPEN_S
   curve  the curve offset (CurveSpeed) is below CURVE_ON, held for OPEN_S
   curve drop  both signs of a curve at lower thresholds, held for OPEN_S: the plan's drop (as for deep) exceeds max(CURVE_DROP_ABS,
-             curve_drop_frac * v) AND the model's path predicts a lateral acceleration (pred_lat_accel(): CurveSpeed's per-point value, the
-             largest within its look-ahead) of at least curve_drop_lat. Keeps while drop > max(0.75 * CURVE_DROP_ABS, 0.75 * curve_drop_frac * v)
-             and pred_lat >= curve_drop_lat - CURVE_DROP_LAT_KEEP. It does not use the curve offset, so it also works when Smart Cruise
-             Control Vision replaces CurveSpeed. Live tune (planner start): "curve_drop" (switch, on), "curve_drop_frac" (0.08),
-             "curve_drop_lat" (2.2 m/s^2), params.curve_drop_from_tune. Off, the gate is the gate without it, frame for frame.
-             TEST mode "curve_lat_only" (off): the drop is not needed, pred_lat alone opens (>= curve_drop_lat) and keeps (>= curve_drop_lat -
-             CURVE_DROP_LAT_KEEP); the trigger is named 'curve lat' and is the curve drop in every other way (onset, the guard below)
+             CURVE_DROP_FRAC * v) AND the model's path predicts a lateral acceleration (pred_lat_accel(): CurveSpeed's per-point value, the
+             largest within its look-ahead) of at least CURVE_DROP_LAT. Keeps while the drop exceeds CURVE_DROP_KEEP of that margin and pred_lat
+             is at least CURVE_DROP_LAT - CURVE_DROP_LAT_KEEP. It does not use the curve offset, so it also works when Smart Cruise
+             Control Vision replaces CurveSpeed. Live tune (planner start): the switch "curve_drop" (on). Off, the gate is the gate without
+             it, frame for frame.
   plan stop  the plan ends at a near stop (see below) while the car rolls at STOP_OPEN_V or faster and the model's request brakes (below
              STOP_OPEN_A), held for OPEN_S: the slow approach to a stop. A creeping restart has a positive request and does not open it
 The gate opens on a trigger and closes after the plan has been inside the smaller release margins for HOLD_S (hysteresis plus hold).
@@ -43,13 +41,11 @@ never later or weaker than without the curve drop.
 Known behaviour: GO_A (+0.1 m/s^2, the gate lets go of a stop) is above the tuned law's own restart request (RESTART_A 0.05). While the gate is
 open at standstill the request is therefore 0.05 to 0.1, so a gentle creep that the model asks for is possible.
 
-Constants were chosen on 12-18/12-19 drives (study of 2026-12-19, see the commit message): no live tune, no capnp field. The curve drop
-(12-21 twisty-road study) is the exception: its switch and two thresholds are in the live tune.
+Constants were chosen on 12-18/12-19 drives (study of 2026-12-19, see the commit message) and, for the curve drop, on 12-21 (twisty roads).
 Pure Python, no openpilot imports but the logger and two constants, so the tests and the replay scripts can use it alone.
 """
 import math
 
-from opendbc.sunnypilot.car.hyundai.stock_acc.params import CURVE_DROP_FRAC, CURVE_DROP_LAT
 from openpilot.common.constants import ACCELERATION_DUE_TO_GRAVITY
 from openpilot.common.swaglog import cloudlog
 
@@ -73,7 +69,9 @@ ONSET_DEEP_FROM = 0.3      # m/s^2
 ONSET_START_MAX = 1.5      # m/s^2, the starting level is the planner's own request (the cruise law's), at most this
 CURVE_ON = -0.05           # m/s^2 of curve offset that opens the gate
 CURVE_KEEP = -0.02
-CURVE_DROP_ABS = 1.0       # m/s, the least drop of the curve drop trigger (its fraction and lateral acceleration: the live tune, params.py)
+CURVE_DROP_ABS = 1.0       # m/s, curve drop: the planned drop below the car's speed must exceed this ...
+CURVE_DROP_FRAC = 0.08     # ... and this fraction of the car's speed ...
+CURVE_DROP_LAT = 2.2       # m/s^2, ... while the model's path ahead predicts at least this lateral acceleration
 CURVE_DROP_KEEP = 0.75     # the curve drop keeps while the drop exceeds this share of its opening margin ...
 CURVE_DROP_LAT_KEEP = 0.3  # m/s^2, ... and the predicted lateral acceleration is at most this much below its opening level
 LOOKAHEAD_S = 6.0          # s, CurveSpeed's LOOKAHEAD_TIME (curve_speed.py; a test checks that they agree)
@@ -91,13 +89,9 @@ def pred_lat_accel(model, roll: float) -> float:
 
 
 class StockAccModelGate:
-  def __init__(self, dt: float = DT, curve_drop: bool = True, curve_drop_frac: float = CURVE_DROP_FRAC, curve_drop_lat: float = CURVE_DROP_LAT,
-               curve_lat_only: bool = False):
+  def __init__(self, dt: float = DT, curve_drop: bool = True):
     self.open_n = max(1, round(OPEN_S / dt))
     self.curve_drop = curve_drop
-    self.curve_drop_frac = curve_drop_frac
-    self.curve_drop_lat = curve_drop_lat
-    self.curve_lat_only = curve_lat_only
     self.dt = dt
     self.hold_n = round(HOLD_S / dt)
     self.stop_hold_n = round(STOP_HOLD_S / dt)
@@ -145,18 +139,16 @@ class StockAccModelGate:
 
     stop_open = plan_stop and v >= STOP_OPEN_V and a_model < STOP_OPEN_A
     # curve drop: a smaller drop than deep together with a curve that the model's path predicts (pred_lat, see pred_lat_accel)
-    cd_margin = max(CURVE_DROP_ABS, self.curve_drop_frac * v)
-    # (test mode curve_lat_only: the drop is not needed)
-    cd_open = self.curve_drop and (self.curve_lat_only or drop > cd_margin) and pred_lat >= self.curve_drop_lat
-    cd_keep = self.curve_drop and (self.curve_lat_only or drop > CURVE_DROP_KEEP * cd_margin) and pred_lat >= self.curve_drop_lat - CURVE_DROP_LAT_KEEP
+    cd_margin = max(CURVE_DROP_ABS, CURVE_DROP_FRAC * v)
+    cd_open = self.curve_drop and drop > cd_margin and pred_lat >= CURVE_DROP_LAT
+    cd_keep = self.curve_drop and drop > CURVE_DROP_KEEP * cd_margin and pred_lat >= CURVE_DROP_LAT - CURVE_DROP_LAT_KEEP
     if not self.on:
       # _count: the triggers without curve drop (the gate as it was), _count_any: with it. Without curve drop they are equal
       self._count = self._count + 1 if (deep_open or curve_open or stop_open) else 0
       self._count_any = self._count_any + 1 if (deep_open or curve_open or stop_open or cd_open) else 0
       if stop or self._count_any >= self.open_n:
         self.on = True
-        self.trigger = 'stop' if stop else 'deep' if deep_open else 'curve' if curve_open else 'plan stop' if stop_open else \
-                       'curve lat' if self.curve_lat_only else 'curve drop'
+        self.trigger = 'stop' if stop else 'deep' if deep_open else 'curve' if curve_open else 'plan stop' if stop_open else 'curve drop'
         # the curve drop opened it early: without it the gate would still be closed (see update while open)
         # (_count is kept: while early, the other triggers go on counting from here, as the closed gate without curve drop would)
         self._early = not (stop or self._count >= self.open_n)
