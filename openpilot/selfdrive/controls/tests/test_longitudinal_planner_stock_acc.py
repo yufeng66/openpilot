@@ -881,7 +881,7 @@ class TestPlannerModes(unittest.TestCase):
 
 class TestTuneSwitches(unittest.TestCase):
   """the live tune in the planner: seven switches, and nothing else of it changes the planner"""
-  DEFAULTS = {'urgent': True, 'urgent_release': True, 'stop_target': True, 'early_brake': True, 'curve_drop': True, 'curve_speed': False, 'glide': True}
+  DEFAULTS = {'urgent': True, 'urgent_release': True, 'stop_target': True, 'early_brake': True, 'curve_drop': True, 'curve_speed': True, 'glide': True}
 
   @staticmethod
   def parts(tune, **patch):
@@ -913,8 +913,8 @@ class TestTuneSwitches(unittest.TestCase):
                'curve_speed_jerk': 0.5, 'curve_speed_share': 0.9, 'curve_speed_tol': 0.0, 'curve_speed_steer': False}
     for key in (*removed, 'nope'):
       with mock.patch.object(P.carlog, 'error') as err:
-        got = self.parts(json.dumps({key: removed.get(key, 1), 'curve_speed': True, 'glide': False}))
-      self.assertEqual(got, {**self.DEFAULTS, 'curve_speed': True, 'glide': False}, key)
+        got = self.parts(json.dumps({key: removed.get(key, 1), 'curve_speed': False, 'glide': True}))
+      self.assertEqual(got, {**self.DEFAULTS, 'curve_speed': False, 'glide': True}, key)
       self.assertEqual([(c.args[0]['key'], c.args[0]['reason']) for c in err.call_args_list], [(key, 'unknown key')])
     with mock.patch.object(lp, 'Params') as params:
       params.return_value.get.return_value = json.dumps({**removed, 'curve_speed': True})
@@ -961,8 +961,8 @@ class TestCurveDrop(unittest.TestCase):
     self.assertTrue(p.model_gate.on)
 
   def test_the_kill_switch_gives_the_planner_as_it_was(self):
-    p = self.planner('{"curve_drop": false}')
-    q = self.planner('{"curve_drop": false}')
+    p = self.planner('{"curve_drop": false, "curve_speed": false}')  # (the curve speed rule would see the curve too)
+    q = self.planner('{"curve_drop": false, "curve_speed": false}')
     for k in range(60):
       p.update(self.curve_sm())
       q.update(self.curve_sm(yaw_rate=0.0))  # the curve changes nothing: the output frame for frame
@@ -980,7 +980,7 @@ class TestCurveDrop(unittest.TestCase):
 
 
 class TestCurveSpeedRule(unittest.TestCase):
-  """controller 4's curve speed rule (stock_acc_curve_speed.py): off unless the live tune says {"curve_speed": true}; it only lowers the request"""
+  """controller 4's curve speed rule (stock_acc_curve_speed.py): on unless the live tune says {"curve_speed": false}; it only lowers the request"""
 
   def planner(self, tune=None, **patch):
     with mock.patch.object(lp, 'Params', **patch) as P:
@@ -994,19 +994,25 @@ class TestCurveSpeedRule(unittest.TestCase):
     sm['modelV2'].orientationRate.z = [yaw_rate if t >= t_curve else 0.0 for t in ModelConstants.T_IDXS]
     return sm
 
-  def test_off_by_default_and_off_is_the_planner_of_today(self):
-    for tune in (None, '{"curve_speed": false}'):
-      with self.subTest(tune=tune):
-        p, q = self.planner(tune), self.planner(tune)
-        self.assertIsNone(p.curve_rule)
-        for k in range(60):
-          p.update(self.sharp_sm())
-          q.update(self.sharp_sm(yaw_rate=0.0))  # the curve changes nothing, frame for frame
-          self.assertEqual(p.output_a_target, q.output_a_target, k)
-          self.assertFalse(p.model_gate.on)
+  def test_the_kill_switch_gives_the_planner_without_it(self):
+    p, q = self.planner('{"curve_speed": false}'), self.planner('{"curve_speed": false}')
+    self.assertIsNone(p.curve_rule)
+    for k in range(60):
+      p.update(self.sharp_sm())
+      q.update(self.sharp_sm(yaw_rate=0.0))  # the curve changes nothing, frame for frame
+      self.assertEqual(p.output_a_target, q.output_a_target, k)
+      self.assertFalse(p.model_gate.on)
+
+  def test_on_by_default(self):
+    p, q = self.planner(), self.planner('{"curve_speed": true}')
+    for k in range(60):
+      p.update(self.sharp_sm())
+      q.update(self.sharp_sm())
+      self.assertEqual(p.output_a_target, q.output_a_target, k)
+    self.assertTrue(p.curve_rule.active)
 
   def test_on_it_lowers_the_request_before_the_curve(self):
-    p, q = self.planner('{"curve_speed": true}'), self.planner()
+    p, q = self.planner('{"curve_speed": true}'), self.planner('{"curve_speed": false}')
     self.assertEqual((p.curve_rule.lat, p.curve_rule.cap, p.curve_rule.jerk), (1.8, 2.0, 1.0))
     outs = []
     for _ in range(40):
@@ -1021,8 +1027,8 @@ class TestCurveSpeedRule(unittest.TestCase):
     self.assertLess(outs[-1][0], 0.0)
     self.assertLessEqual(max(abs(d) for d in np.diff([a for a, _ in outs[4:]])), 0.05 + 1e-6)  # the jerk limit
 
-  def test_an_unreadable_param(self):
-    self.assertIsNone(self.planner(side_effect=RuntimeError("no params")).curve_rule)
+  def test_an_unreadable_param_leaves_it_on(self):
+    self.assertIsNotNone(self.planner(side_effect=RuntimeError("no params")).curve_rule)
 
   def test_reset_and_the_accelerator_reset_it(self):
     for how in ('reset', 'gas', 'override'):

@@ -5,7 +5,7 @@ The driving model plans sharp curves at 2.0-3.3 m/s^2 of lateral acceleration; t
 drives). The rule reads the model's path (the same inputs as the gate's pred_lat_accel) and asks for the braking that brings the car to the
 speed at which each point of the path would need at most the limit LIM_i of lateral acceleration. It ONLY LOWERS the planner's request: the
 planner sends min(its own request, the rule's request) while the rule is active. Live tune (planner start): the switch
-"curve_speed" (off by default).
+"curve_speed" (on by default; {"curve_speed": false} switches the rule off).
 
 The limit of point i (12-21: this car's steering is weaker at low speed, and the points less than 0.5 s ahead are noisy). In words: a curve ahead
 is planned for the lower of LAT and SHARE of the steering; the road up to T_NEAR ahead may take TOL more, which fades out by T_FAR.
