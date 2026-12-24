@@ -7,8 +7,8 @@ See the LICENSE.md file in the root directory for more details.
 
 from openpilot.common.params import Params
 from openpilot.common.test import OpenpilotTestCase
-from openpilot.sunnypilot.system.params_migration import TORQUE_CONTROL_TUNE_MIGRATION_VERSION, _migrate_model_bundle_slots, \
-  _migrate_torque_control_tune
+from openpilot.sunnypilot.system.params_migration import HYUNDAI_CLUSTER_SIDE_CARS_MIGRATION_VERSION, TORQUE_CONTROL_TUNE_MIGRATION_VERSION, \
+  _migrate_hyundai_cluster_side_cars, _migrate_model_bundle_slots, _migrate_torque_control_tune
 
 
 class TestModelBundleSlotMigration(OpenpilotTestCase):
@@ -65,3 +65,38 @@ class TestTorqueControlTuneMigration(OpenpilotTestCase):
     params.put("TorqueControlTune", 0.0, block=True)
     _migrate_torque_control_tune(params)
     assert params.get("TorqueControlTune") == 0.0
+
+
+class TestHyundaiClusterSideCarsMigration(OpenpilotTestCase):
+  """fork (pal23sp): the old default 0 that a release stored is cleared once, so that the new default 2 applies; a later 0 is a choice."""
+
+  def test_clears_stored_old_default(self):
+    params = Params()
+    params.put("HyundaiClusterSideCars", 0, block=True)
+    _migrate_hyundai_cluster_side_cars(params)
+    assert params.get("HyundaiClusterSideCars") is None
+    assert params.get("HyundaiClusterSideCars", return_default=True) == 2
+    assert params.get("HyundaiClusterSideCarsMigrated") == HYUNDAI_CLUSTER_SIDE_CARS_MIGRATION_VERSION
+
+  def test_keeps_a_stored_choice(self):
+    for value in (1, 2):
+      params = Params()
+      params.remove("HyundaiClusterSideCarsMigrated")
+      params.put("HyundaiClusterSideCars", value, block=True)
+      _migrate_hyundai_cluster_side_cars(params)
+      assert params.get("HyundaiClusterSideCars") == value
+      assert params.get("HyundaiClusterSideCarsMigrated") == HYUNDAI_CLUSTER_SIDE_CARS_MIGRATION_VERSION
+
+  def test_fresh_device(self):
+    params = Params()
+    _migrate_hyundai_cluster_side_cars(params)
+    assert params.get("HyundaiClusterSideCars") is None
+    assert params.get("HyundaiClusterSideCarsMigrated") == HYUNDAI_CLUSTER_SIDE_CARS_MIGRATION_VERSION
+
+  def test_off_after_the_migration_stays_off(self):
+    params = Params()
+    params.put("HyundaiClusterSideCars", 0, block=True)
+    _migrate_hyundai_cluster_side_cars(params)
+    params.put("HyundaiClusterSideCars", 0, block=True)  # the kill switch
+    _migrate_hyundai_cluster_side_cars(params)
+    assert params.get("HyundaiClusterSideCars") == 0

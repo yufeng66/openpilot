@@ -22,6 +22,7 @@ The settings of this branch are in one panel: **Settings → Fork Features**.
   * *sunnypilot*: the normal sunnypilot cruise, unchanged.
   * *Stock Copy*: a copy of the car's own adaptive cruise. It uses the front radar and the car's camera, not the driving model.
   * *Stock+Model*: the car's adaptive cruise with this branch's tuning: gentler acceleration, earlier and softer braking, and other following distances. It also slows down when the driving model plans to slow down (stops, red lights, curves, slow traffic ahead), and it coasts before such a slowdown.
+* **Cars in the neighbor lanes on the instrument cluster.** With Stock Copy or Stock+Model, the cluster shows the boxes for the cars in the left and the right lane, as it does with the car's own cruise. They come from the front radar.
 * **Cruise buttons like the car's own cruise.** The main button engages at once. The pause/resume button pauses, and resumes at the stored speed. Holding the speed stalk waits 1 s before each 5 mph step.
 * **Steering that learns by speed.** "Speed-Dependent Self-Tune (Beta)" learns separate torque parameters at different speeds. "Moment-Matrix Learner (Experimental)" learns them faster. "Friction Reduction" lowers the learned friction for a smoother steering feel.
 

@@ -12,6 +12,7 @@ from openpilot.sunnypilot.selfdrive.car.sync_sunnylink_params import CAR_LIST_JS
 ONROAD_BRIGHTNESS_MIGRATION_VERSION: str = "1.0"
 ONROAD_BRIGHTNESS_TIMER_MIGRATION_VERSION: str = "1.0"
 TORQUE_CONTROL_TUNE_MIGRATION_VERSION: str = "1.0"
+HYUNDAI_CLUSTER_SIDE_CARS_MIGRATION_VERSION: str = "1.0"
 
 # index → seconds mapping for OnroadScreenOffTimer (SSoT)
 ONROAD_BRIGHTNESS_TIMER_VALUES = {0: 3, 1: 5, 2: 7, 3: 10, 4: 15, 5: 30, **{i: (i - 5) * 60 for i in range(6, 16)}}
@@ -117,6 +118,20 @@ def _migrate_torque_control_tune(_params):
     cloudlog.exception(f"Error migrating TorqueControlTune: {e}")
 
 
+def _migrate_hyundai_cluster_side_cars(_params):
+  # fork (pal23sp): the first two releases with HyundaiClusterSideCars stored its old default 0 (off) on every device. The param is hidden,
+  # so that 0 was not a choice. Clear it once: the default is now 2 (on). A 0 stored after this stays (the kill switch).
+  if _params.get("HyundaiClusterSideCarsMigrated") == HYUNDAI_CLUSTER_SIDE_CARS_MIGRATION_VERSION:
+    return
+  try:
+    if _params.get("HyundaiClusterSideCars") == 0:
+      _params.remove("HyundaiClusterSideCars")
+      cloudlog.info("params_migration: HyundaiClusterSideCars 0 cleared, default is now 2")
+    _params.put("HyundaiClusterSideCarsMigrated", HYUNDAI_CLUSTER_SIDE_CARS_MIGRATION_VERSION, block=True)
+  except Exception as e:
+    cloudlog.exception(f"Error migrating HyundaiClusterSideCars: {e}")
+
+
 def run_migration(_params):
   # migrate OnroadScreenOffBrightness
   if _params.get("OnroadScreenOffBrightnessMigrated") != ONROAD_BRIGHTNESS_MIGRATION_VERSION:
@@ -158,3 +173,6 @@ def run_migration(_params):
   _migrate_model_bundle_slots(_params)
 
   _migrate_torque_control_tune(_params)
+
+  # fork (pal23sp): the cluster boxes for the cars in the neighbor lanes are on by default now
+  _migrate_hyundai_cluster_side_cars(_params)
