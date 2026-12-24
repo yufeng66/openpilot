@@ -55,6 +55,13 @@ def get_device_type():
     model = f.read().strip('\x00')
   return model.split('comma ')[-1]
 
+def power_monitor() -> Path | None:
+  path = hwmon('ina231')
+  # the comma three's power monitor may have another name, it was always read from this path
+  if path is None and get_device_type() == "tici":
+    path = Path("/sys/class/hwmon/hwmon1")
+  return path
+
 def wpa_supplicant_cmd(cmd: str, timeout: float = 0.2) -> dict[str, str]:
   with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock:
     sock.settimeout(timeout)
@@ -118,15 +125,15 @@ class HardwareComma(HardwareBase):
     return self.get_cmdline()['androidboot.serialno']
 
   def get_voltage(self):
-    with open(f"{hwmon('ina231')}/in1_input") as f:
+    with open(f"{power_monitor()}/in1_input") as f:
       return int(f.read())
 
   def get_current(self):
-    with open(f"{hwmon('ina231')}/curr1_input") as f:
+    with open(f"{power_monitor()}/curr1_input") as f:
       return int(f.read())
 
   def set_ir_power(self, percent: int):
-    if self.get_device_type() == "tizi":
+    if self.get_device_type() in ("tici", "tizi"):
       return
 
     value = int((percent / 100) * 300)
@@ -265,7 +272,7 @@ class HardwareComma(HardwareBase):
     return self.get_modem_state().get('temperatures', [])
 
   def get_current_power_draw(self):
-    return (self.read_param_file(f"{hwmon('ina231')}/power1_input", int) / 1e6)
+    return (self.read_param_file(f"{power_monitor()}/power1_input", int) / 1e6)
 
   def get_som_power_draw(self):
     return (self.read_param_file("/sys/class/power_supply/bms/voltage_now", int) * self.read_param_file("/sys/class/power_supply/bms/current_now", int) / 1e12)
@@ -324,7 +331,7 @@ class HardwareComma(HardwareBase):
     if self.amplifier is not None:
       self.amplifier.set_global_shutdown(amp_disabled=powersave_enabled)
       if not powersave_enabled:
-        self.amplifier.initialize_configuration()
+        self.amplifier.initialize_configuration(self.get_device_type())
 
     # *** CPU config ***
 
@@ -362,7 +369,7 @@ class HardwareComma(HardwareBase):
 
   def initialize_hardware(self):
     if self.amplifier is not None:
-      self.amplifier.initialize_configuration()
+      self.amplifier.initialize_configuration(self.get_device_type())
 
     # Allow hardwared to write engagement status to kmsg
     subprocess.run("sudo chmod a+w /dev/kmsg", shell=True)
@@ -401,6 +408,9 @@ class HardwareComma(HardwareBase):
 
     # pandad core
     affine_irq(3, "spi_geni")         # SPI
+    if self.get_device_type() == "tici":
+      affine_irq(3, "xhci-hcd:usb3")  # aux panda USB
+      affine_irq(3, "xhci-hcd:usb1")  # internal panda USB, the comma three has no SPI panda
     try:
       pid = subprocess.check_output(["pgrep", "-f", "spi0"], encoding='utf8').strip()
       subprocess.call(["sudo", "chrt", "-f", "-p", "1", pid])
@@ -418,7 +428,7 @@ class HardwareComma(HardwareBase):
 
     gpio_set(GPIO.STM_RST_N, True)
     gpio_set(GPIO.STM_BOOT0, False)
-    time.sleep(0.01)
+    time.sleep(1 if self.get_device_type() == "tici" else 0.01)  # longer reset for the comma three's USB panda
     gpio_set(GPIO.STM_RST_N, False)
 
   def recover_internal_panda(self):
@@ -427,9 +437,10 @@ class HardwareComma(HardwareBase):
 
     gpio_set(GPIO.STM_RST_N, True)
     gpio_set(GPIO.STM_BOOT0, True)
-    time.sleep(0.01)
+    pause = 0.5 if self.get_device_type() == "tici" else 0.01
+    time.sleep(pause)
     gpio_set(GPIO.STM_RST_N, False)
-    time.sleep(0.01)
+    time.sleep(pause)
     gpio_set(GPIO.STM_BOOT0, False)
 
 if __name__ == "__main__":
