@@ -8,12 +8,52 @@ import struct
 import subprocess
 import time
 from collections.abc import Generator
+from pathlib import Path
 
 import requests
 
 SPARSE_CHUNK_FMT = struct.Struct('H2xI4x')
 
 AGNOS_MANIFEST_FILE = "openpilot/system/hardware/comma/agnos.json"
+
+# This branch only supports the comma three. Its bootloader differs from the other devices, and the wrong one can
+# leave a device unable to boot. So an image list is only used on a comma three, and only with this bootloader.
+TICI_MODEL = "comma tici"
+TICI_ABL_HASH = "32a2174b5f764e95dfc54cf358ba01752943b1b3b90e626149c3da7d5f1830b6"
+DEVICE_MODEL_PATH = Path("/sys/firmware/devicetree/base/model")
+
+
+class AgnosIncompatibleError(Exception):
+  pass
+
+
+class AgnosImageError(Exception):
+  pass
+
+
+def check_compatibility(update: list[dict]) -> None:
+  try:
+    model = DEVICE_MODEL_PATH.read_text().strip("\0\n")
+  except (OSError, ValueError) as e:
+    raise AgnosIncompatibleError(f"cannot read the device model: {e}") from e
+  if model != TICI_MODEL:
+    raise AgnosIncompatibleError(f"device is '{model}', this branch only supports '{TICI_MODEL}'")
+
+  abl_hashes = [str(p.get('hash_raw')).lower() for p in update if p.get('name') == 'abl']
+  if abl_hashes != [TICI_ABL_HASH]:
+    raise AgnosIncompatibleError(f"image list does not have the comma three bootloader, abl: {abl_hashes}")
+
+
+def load_manifest(manifest_path: str, cloudlog) -> list[dict]:
+  """every path that reads, writes or activates a slot gets its image list from here"""
+  with open(manifest_path) as f:
+    update = json.load(f)
+  try:
+    check_compatibility(update)
+  except AgnosIncompatibleError as e:
+    cloudlog.error(f"AGNOS update refused, nothing was written: {e}")
+    raise
+  return update
 
 
 class StreamingDecompressor:
@@ -55,12 +95,14 @@ class StreamingDecompressor:
 def unsparsify(f: StreamingDecompressor) -> Generator[bytes, None, None]:
   # https://source.android.com/devices/bootloader/images#sparse-format
   magic = struct.unpack("I", f.read(4))[0]
-  assert(magic == 0xed26ff3a)
+  if magic != 0xed26ff3a:
+    raise AgnosImageError("Invalid sparse image magic")
 
   # Version
   major = struct.unpack("H", f.read(2))[0]
   minor = struct.unpack("H", f.read(2))[0]
-  assert(major == 1 and minor == 0)
+  if (major, minor) != (1, 0):
+    raise AgnosImageError("Unsupported sparse image version")
 
   f.read(2)  # file header size
   f.read(2)  # chunk header size
@@ -83,7 +125,7 @@ def unsparsify(f: StreamingDecompressor) -> Generator[bytes, None, None]:
     elif chunk_type == 0xcac3:  # Don't care
       yield b""
     else:
-      raise Exception("Unhandled sparse chunk type")
+      raise AgnosImageError("Unhandled sparse chunk type")
 
 
 # noop wrapper with same API as unsparsify() for non sparse images
@@ -160,7 +202,7 @@ def extract_compressed_image(target_slot_number: int, partition: dict, cloudlog)
   path = get_partition_path(target_slot_number, partition)
   downloader = StreamingDecompressor(partition['url'])
 
-  with open(path, 'wb+') as out:
+  with downloader.req, open(path, 'wb+') as out:
     # Flash partition
     last_p = 0
     raw_hash = hashlib.sha256()
@@ -174,13 +216,13 @@ def extract_compressed_image(target_slot_number: int, partition: dict, cloudlog)
         print(f"Installing {partition['name']}: {p}", flush=True)
 
     if raw_hash.hexdigest().lower() != partition['hash_raw'].lower():
-      raise Exception(f"Raw hash mismatch '{raw_hash.hexdigest().lower()}'")
+      raise AgnosImageError(f"Raw hash mismatch '{raw_hash.hexdigest().lower()}'")
 
     if downloader.sha256.hexdigest().lower() != partition['hash'].lower():
-      raise Exception("Uncompressed hash mismatch")
+      raise AgnosImageError("Uncompressed hash mismatch")
 
     if out.tell() != partition['size']:
-      raise Exception("Uncompressed size mismatch")
+      raise AgnosImageError("Uncompressed size mismatch")
 
     os.sync()
 
@@ -209,7 +251,7 @@ def flash_partition(target_slot_number: int, partition: dict, cloudlog, standalo
 
 
 def swap(manifest_path: str, target_slot_number: int, cloudlog) -> None:
-  update = json.load(open(manifest_path))
+  update = load_manifest(manifest_path, cloudlog)
   for partition in update:
     if not partition.get('full_check', False):
       clear_partition_hash(target_slot_number, partition)
@@ -224,7 +266,7 @@ def swap(manifest_path: str, target_slot_number: int, cloudlog) -> None:
 
 
 def flash_agnos_update(manifest_path: str, target_slot_number: int, cloudlog, standalone=False) -> None:
-  update = json.load(open(manifest_path))
+  update = load_manifest(manifest_path, cloudlog)
 
   cloudlog.info(f"Target slot {target_slot_number}")
 
@@ -233,17 +275,20 @@ def flash_agnos_update(manifest_path: str, target_slot_number: int, cloudlog, st
 
   for partition in update:
     success = False
+    urls = [partition['url'], *partition.get('fallback_urls', [])]
 
     for retries in range(10):
       try:
-        flash_partition(target_slot_number, partition, cloudlog, standalone)
+        flash_partition(target_slot_number, {**partition, 'url': urls[retries % len(urls)]}, cloudlog, standalone)
         success = True
         break
 
-      except requests.exceptions.RequestException:
+      # a bad image can come from one server only, so it is retried like a failed download
+      except (requests.exceptions.RequestException, AgnosImageError, lzma.LZMAError, struct.error):
         cloudlog.exception("Failed")
         cloudlog.info(f"Failed to download {partition['name']}, retrying ({retries})")
-        time.sleep(10)
+        if (retries + 1) % len(urls) == 0:
+          time.sleep(10)
 
     if not success:
       cloudlog.info(f"Failed to flash {partition['name']}, aborting")
@@ -252,8 +297,8 @@ def flash_agnos_update(manifest_path: str, target_slot_number: int, cloudlog, st
   cloudlog.info(f"AGNOS ready on slot {target_slot_number}")
 
 
-def verify_agnos_update(manifest_path: str, target_slot_number: int) -> bool:
-  update = json.load(open(manifest_path))
+def verify_agnos_update(manifest_path: str, target_slot_number: int, cloudlog) -> bool:
+  update = load_manifest(manifest_path, cloudlog)
   return all(verify_partition(target_slot_number, partition) for partition in update)
 
 
@@ -274,12 +319,12 @@ if __name__ == "__main__":
 
   target_slot_number = get_target_slot_number()
   if args.verify:
-    if verify_agnos_update(args.manifest, target_slot_number):
+    if verify_agnos_update(args.manifest, target_slot_number, logger):
       swap(args.manifest, target_slot_number, logger)
       sys.exit(0)
     sys.exit(1)
   elif args.swap:
-    while not verify_agnos_update(args.manifest, target_slot_number):
+    while not verify_agnos_update(args.manifest, target_slot_number, logger):
       logger.error("Verification failed. Flashing AGNOS")
       flash_agnos_update(args.manifest, target_slot_number, logger, standalone=True)
 
