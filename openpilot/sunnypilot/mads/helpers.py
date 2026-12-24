@@ -7,6 +7,7 @@ See the LICENSE.md file in the root directory for more details.
 
 from openpilot.common.params import Params
 from opendbc.car import structs
+from opendbc.car.honda.values import HondaFlags
 from opendbc.safety import ALTERNATIVE_EXPERIENCE
 from opendbc.sunnypilot.car.hyundai.values import HyundaiFlagsSP, HyundaiSafetyFlagsSP
 from opendbc.sunnypilot.car.tesla.values import MadsScreenButtonType, TeslaFlagsSP
@@ -19,6 +20,13 @@ class MadsSteeringModeOnBrake:
   REMAIN_ACTIVE = 0
   PAUSE = 1
   DISENGAGE = 2
+
+
+def mads_supported(CP: structs.CarParams) -> bool:
+  # Not on the Honda Accord with the angle-loop EPS firmware: its panda check allows the angle setpoint only inside a
+  # cruise engagement, and the EPS has no driver-override cut of its own. Every reader of the "Mads" param that decides
+  # steering must ask here, so that openpilot and the panda agree.
+  return not (CP.brand == "honda" and CP.flags & HondaFlags.EPS_ANGLE_LOOP_FW)
 
 
 def get_mads_limited_brands(CP: structs.CarParams, CP_SP: structs.CarParamsSP, params: Params) -> bool:
@@ -41,7 +49,7 @@ def read_steering_mode_param(CP: structs.CarParams, CP_SP: structs.CarParamsSP, 
 
 
 def set_alternative_experience(CP: structs.CarParams, CP_SP: structs.CarParamsSP, params: Params):
-  enabled = params.get_bool("Mads")
+  enabled = params.get_bool("Mads") and mads_supported(CP)
   steering_mode = read_steering_mode_param(CP, CP_SP, params)
 
   if enabled:
