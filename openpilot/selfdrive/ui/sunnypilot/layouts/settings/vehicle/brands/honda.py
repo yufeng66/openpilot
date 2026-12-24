@@ -22,6 +22,10 @@ DESCRIPTIONS = {
     'Steer earlier into curves between 11 and 46 mph (18 to 74 km/h): the driving model looks up to 0.2 seconds further ahead. ' +
     'Accord with the angle steering (6x) EPS firmware only. Applies at the next start of the car.'
   ),
+  'round_gauges': tr_noop(
+    'Show the speed and the engine speed as round gauges on the driving screen, with the set speed, the speed limit sign ' +
+    'and the steering angle inside. They replace the speed number, the MAX box and the speed limit sign at the top.'
+  ),
 }
 
 
@@ -38,7 +42,12 @@ class HondaSettings(BrandSettings):
       description=lambda: tr(DESCRIPTIONS["look_ahead_table"]),
       param="HondaLookAheadTable",
     )
-    self.items = [self.camera_objects, self.look_ahead_table]
+    self.round_gauges = toggle_item_sp(
+      lambda: tr("Round Gauges"),
+      description=lambda: tr(DESCRIPTIONS["round_gauges"]),
+      param="RoundGauges",
+    )
+    self.items = [self.camera_objects, self.look_ahead_table, self.round_gauges]
 
   def update_settings(self):
     offroad = ui_state.is_offroad()

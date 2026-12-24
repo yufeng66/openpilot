@@ -9,6 +9,7 @@ import numpy as np
 from openpilot.selfdrive.ui import UI_BORDER_SIZE
 from openpilot.selfdrive.ui.onroad.driver_state import DriverStateRenderer, BTN_SIZE, ARC_LENGTH
 from openpilot.selfdrive.ui.sunnypilot.onroad.developer_ui import get_bottom_dev_ui_offset
+from openpilot.selfdrive.ui.sunnypilot.onroad.round_gauge import round_gauges
 
 
 class DriverStateRendererSP(DriverStateRenderer):
@@ -22,6 +23,9 @@ class DriverStateRendererSP(DriverStateRenderer):
     offset = UI_BORDER_SIZE + BTN_SIZE // 2
     self.position_x = self._rect.x + (width - offset if self.is_rhd else offset)
     self.position_y = self._rect.y + height - offset - get_bottom_dev_ui_offset()
+    gauges_pos = round_gauges.dm_icon_position(self._rect)
+    if gauges_pos is not None:
+      self.position_x, self.position_y = gauges_pos
 
     # Pre-calculate the face lines positions
     positioned_keypoints = self.face_keypoints_transformed + np.array([self.position_x, self.position_y])
