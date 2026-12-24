@@ -113,6 +113,7 @@ def initialize_params(params) -> list[dict[str, Any]]:
     "HyundaiStockLikeAcc",
     "StockCruiseButtons",  # fork (pal23sp): cruise buttons like the car's own cruise (blended car under openpilot longitudinal)
     "HyundaiRadarRadiusSmoothing",  # fork (pal23sp): turn radius for the front radar from a low-passed yaw rate (blended car under openpilot longitudinal)
+    "HyundaiClusterSideCars",  # fork (pal23sp): the cars in the neighbor lanes for the cluster, display only (with the stock-like cruise)
   ])
   # the live tune belongs to Stock+Model (mode 3) only: Stock Copy (mode 1) never gets it
   if int(params.get("HyundaiStockLikeAcc", return_default=True) or 0) == 3:
