@@ -8,6 +8,7 @@ import numpy as np
 
 import raylib_nb as rl
 from openpilot.common.constants import CV
+from openpilot.selfdrive.ui.sunnypilot.onroad.round_gauge import round_gauges
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.lib.application import gui_app, FontWeight
 from openpilot.system.ui.lib.text_measure import measure_text_cached
@@ -137,6 +138,7 @@ class ChevronMetrics:
       # Center the text horizontally on the chevron
       x = int(chevron_x - text_width / 2)
       x = int(np.clip(x, margin, rect.width - text_width - margin))
+      x = int(round_gauges.text_x(x, y, text_width, line_height, rect))
 
       # Draw shadow
       shadow = max(2, font_size // 20)

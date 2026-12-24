@@ -140,6 +140,16 @@ class ForkFeaturesLayout(Widget):
       callback=lambda state: self._params.put_bool("DrawRadarTracks", state, block=True),
     )
 
+    # Display: read by ui_state, applies at once
+    self._round_gauges_toggle = toggle_item_sp(
+      param="RoundGauges",
+      title=lambda: tr("Round Gauges"),
+      description=lambda: tr("Show the speed as a round gauge on the driving screen, with the set speed and the speed limit sign " +
+                             "inside. It replaces the speed number, the MAX box and the speed limit sign at the top. Cars that " +
+                             "report the engine speed get a second round gauge for it, with the steering angle inside. On some cars it " +
+                             "appears from the next drive when you switch this on while driving."),
+    )
+
     return [
       SectionHeader(lambda: tr("Cruise")),
       self._stock_like_acc_setting,
@@ -154,6 +164,8 @@ class ForkFeaturesLayout(Widget):
       SectionHeader(lambda: tr("Radar")),
       self._radar_tracks_setting,
       self._draw_radar_tracks_toggle,
+      SectionHeader(lambda: tr("Display")),
+      self._round_gauges_toggle,
     ]
 
   def _torque_learner_available(self) -> bool:
@@ -236,4 +248,5 @@ class ForkFeaturesLayout(Widget):
     self._speed_dep_toggle.action_item.set_state(self._params.get_bool("SpeedDependentTorqueToggle"))
     self._moment_learner_toggle.action_item.set_state(self._params.get_bool("SpeedDependentTorqueMomentToggle"))
     self._draw_radar_tracks_toggle.action_item.set_state(self._params.get_bool("DrawRadarTracks"))
+    self._round_gauges_toggle.action_item.set_state(self._params.get_bool("RoundGauges"))
     self._radar_tracks_setting.action_item.set_selected_button(self._params.get("RadarTracks", return_default=True))

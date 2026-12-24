@@ -11,6 +11,8 @@ from openpilot.selfdrive.ui.mici.onroad.torque_bar import TorqueBar
 from openpilot.selfdrive.ui.sunnypilot.onroad.developer_ui import DeveloperUiRenderer, DeveloperUiState, get_bottom_dev_ui_offset
 from openpilot.selfdrive.ui.sunnypilot.onroad.road_name import RoadNameRenderer
 from openpilot.selfdrive.ui.sunnypilot.onroad.rocket_fuel import RocketFuel
+from openpilot.selfdrive.ui.sunnypilot.onroad.round_gauge import round_gauges
+from openpilot.selfdrive.ui.sunnypilot.onroad.round_gauge_logic import GaugeInputs, speed_limit_display
 from openpilot.selfdrive.ui.sunnypilot.onroad.speed_limit import SpeedLimitRenderer
 from openpilot.selfdrive.ui.sunnypilot.onroad.smart_cruise_control import SmartCruiseControlRenderer
 from openpilot.selfdrive.ui.sunnypilot.onroad.turn_signal import TurnSignalController
@@ -21,8 +23,17 @@ from openpilot.selfdrive.ui.onroad.hud_renderer import HudRenderer, UI_CONFIG, F
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.lib.multilang import tr
 from openpilot.system.ui.lib.text_measure import measure_text_cached
+from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.common import Mode as SpeedLimitMode
 
 SLA_ACTIVE_COLOR = rl.Color(0x91, 0x9b, 0x95, 0xff)
+
+# the cars whose car state fills carState.deprecated.engineRpm: a whole brand or one platform (carFingerprint), they get the round
+# tachometer. True: a hybrid, the dial shows EV while the engine is off. False: the dial shows 0.0 while the engine is off, and it
+# appears only once the car state has sent an engine speed in this drive
+ENGINE_RPM_CARS = {
+  "honda": True,
+  "HYUNDAI_PALISADE_2023": False,  # sends it when RoundGauges was on at the start of the drive
+}
 
 
 class HudRendererSP(HudRenderer):
@@ -43,6 +54,7 @@ class HudRendererSP(HudRenderer):
     self.icbm_active_counter: int = 0
     self.speed_cluster: float = 0.0
     self.speed_conv: float = CV.MS_TO_KPH if ui_state.is_metric else CV.MS_TO_MPH
+    self._engine_rpm_drive: float | None = None  # started_time of the last drive with an engine speed
 
   def _update_state(self) -> None:
     if not ui_state.received_since_started("carState"):
@@ -128,8 +140,36 @@ class HudRendererSP(HudRenderer):
   def _draw_current_speed(self, rect: rl.Rectangle) -> None:
     self.speed_renderer.render(rect)
 
+  def _gauge_inputs(self) -> GaugeInputs:
+    sm = ui_state.sm
+    if not ui_state.received_since_started("carState"):
+      return GaugeInputs(speed=0.0, is_metric=ui_state.is_metric)
+
+    limit_current = sm.alive["carStateSP"] and sm.valid["carStateSP"] and ui_state.received_since_started("carStateSP")
+    CP = ui_state.CP
+    ev_at_zero_rpm = ENGINE_RPM_CARS.get(CP.carFingerprint, ENGINE_RPM_CARS.get(CP.brand)) if CP is not None else None
+    engine_rpm = sm["carState"].deprecated.engineRpm
+    if engine_rpm > 0:
+      self._engine_rpm_drive = ui_state.started_time
+    has_tacho = ev_at_zero_rpm or (ev_at_zero_rpm is not None and self._engine_rpm_drive == ui_state.started_time)
+    return GaugeInputs(
+      speed=self.speed_renderer.speed,
+      is_metric=ui_state.is_metric,
+      engaged=ui_state.status == UIStatus.ENGAGED,
+      cruise_available=self.is_cruise_available,
+      set_speed=self.set_speed if self.is_cruise_set else None,
+      limit_assist=sm["longitudinalPlanSP"].speedLimit.assist.active and not sm["carControl"].cruiseControl.override,
+      speed_limit=speed_limit_display(sm["carStateSP"].speedLimit, limit_current and ui_state.speed_limit_mode != SpeedLimitMode.off, ui_state.is_metric),
+      engine_rpm=engine_rpm if has_tacho else None,
+      ev_at_zero_rpm=bool(ev_at_zero_rpm),
+      steering_angle_deg=sm["carState"].steeringAngleDeg,
+    )
+
   def _render(self, rect: rl.Rectangle) -> None:
-    super()._render(rect)
+    # the gauges show the speeds and the limit. without text at the top, its gradient isn't needed either
+    gauges = round_gauges.render(rect, self._gauge_inputs)
+    if not gauges:
+      super()._render(rect)
 
     if ui_state.torque_bar:
       torque_rect = rect
@@ -139,7 +179,9 @@ class HudRendererSP(HudRenderer):
 
     self.developer_ui.render(rect)
     self.road_name_renderer.render(rect)
-    self.speed_limit_renderer.render(rect)
+    # the speed limit assist asks for a press of + or - with its own sign (it flashes, with an arrow): that has no place in the gauge
+    if not gauges or ui_state.speed_limit_mode == SpeedLimitMode.assist:
+      self.speed_limit_renderer.render(rect)
     self.smart_cruise_control_renderer.render(rect)
     self.turn_signal_controller.render(rect)
     self.circular_alerts_renderer.render(rect)
