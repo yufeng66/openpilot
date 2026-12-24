@@ -245,6 +245,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"HyundaiStockLikeAccBar4", {PERSISTENT | BACKUP, BOOL, "0"}},  // the 4th following-distance bar of the stock-like cruise is chosen (valid while LongitudinalPersonality is relaxed)
     {"StockCruiseButtonTiming", {PERSISTENT | BACKUP, BOOL, "1"}},  // speed stalk waits 1 s (not 0.5 s) before each 5 mph step, like the car's own cruise
     {"StockCruiseButtons", {PERSISTENT | BACKUP, BOOL, "1"}},  // cruise buttons like the car's own cruise under openpilot long (blended Hyundai; main engages, pause/resume resumes), read at the drive start
+    {"HyundaiRadarRadiusSmoothing", {PERSISTENT | BACKUP, BOOL, "1"}},  // blended Hyundai under openpilot long: the turn radius sent to the front radar comes from a 0.2 s low-passed yaw rate; 0 = from the raw yaw rate as before
     {"HyundaiStockAccTune", {PERSISTENT | BACKUP, STRING}},  // JSON of on/off switches for the parts of Stock+Model (mode 3)
     {"SubaruStopAndGo", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"SubaruStopAndGoManualParkingBrake", {PERSISTENT | BACKUP, BOOL, "0"}},
