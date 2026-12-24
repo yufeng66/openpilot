@@ -81,6 +81,24 @@ class TestLagd(OpenpilotTestCase):
         params.put("CarParamsPrevRoute", CP.as_builder().to_bytes(), block=True)
         assert retrieve_initial_lag(params, CP) is None
 
+  def test_saved_params_dropped_when_steer_control_type_changes(self):
+    # a lag learned on a torque-controlled EPS must not seed the same car's angle loop (and back)
+    params = Params()
+    torque_CP = car.CarParams(carFingerprint="HONDA_ACCORD", steerControlType=car.CarParams.SteerControlType.torque)
+    angle_CP = car.CarParams(carFingerprint="HONDA_ACCORD", steerControlType=car.CarParams.SteerControlType.angle)
+
+    msg = messaging.new_message('lateralDelay')
+    msg.lateralDelay.lateralDelayEstimate = 0.25
+    msg.lateralDelay.validBlocks = 5
+    msg.lateralDelay.version = VERSION
+    params.put("CarParamsPrevRoute", torque_CP.to_bytes(), block=True)
+
+    params.put("LiveDelay", msg.to_bytes(), block=True)
+    assert retrieve_initial_lag(params, torque_CP) == (0.25, 5)
+
+    assert retrieve_initial_lag(params, angle_CP) is None
+    assert params.get("LiveDelay") is None
+
   def test_ncc(self):
     rng = np.random.default_rng()
     lag_frames = random.randint(1, 19)
