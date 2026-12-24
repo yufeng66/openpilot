@@ -60,6 +60,8 @@ sections:
       label: Time
     - value: 4
       label: All
+    - value: 5
+      label: Rel+Gap
     visibility:
     - $ref: '#/macros/hide_on_mici'
     enablement:
