@@ -99,7 +99,7 @@ class ModelRenderer(Widget, ChevronMetrics, ModelRendererSP):
     model = sm['modelV2']
     radar_state = sm['radarState'] if sm.valid['radarState'] else None
     lead_one = radar_state.leadOne if radar_state else None
-    render_lead_indicator = ui_state.has_longitudinal_control and radar_state is not None
+    render_lead_indicator = ui_state.lead_marker_available and radar_state is not None
 
     # Update model data when needed
     model_updated = sm.updated['modelV2']

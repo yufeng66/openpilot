@@ -27,6 +27,7 @@ from openpilot.cereal.messaging import PubMaster, SubMaster
 from openpilot.cereal.visionipc import VisionStreamType
 from msgq.visionipc import VisionIpcClient, VisionBuf
 from opendbc.car.car_helpers import get_demo_car_params
+from opendbc.car.honda.lat_delay import get_lat_delay_extra, lat_delay_with_extra
 from openpilot.common.swaglog import cloudlog
 from openpilot.common.params import Params
 from openpilot.common.hardware.usb import cable_connected
@@ -369,6 +370,9 @@ def main(demo=False):
   else:
     CP = messaging.log_from_bytes(params.get("CarParams", block=True), car.CarParams)
   cloudlog.info("modeld got CarParams: %s", CP.brand)
+  # honda (angle-loop EPS), off by default: a speed table raises the steering delay at low speed. None: delay unchanged
+  lat_delay_extra_table = get_lat_delay_extra(CP) if params.get_bool("HondaLookAheadTable") else None
+  cloudlog.info("modeld extra look-ahead table: %s", "active" if lat_delay_extra_table is not None else "off")
 
   # TODO Move smooth seconds to action function
   long_delay = CP.longitudinalActuatorDelay + model.LONG_SMOOTH_SECONDS
@@ -427,6 +431,8 @@ def main(demo=False):
       camera_offset_helper.load_offset(params)
       blendful_enabled = params.get_bool("Blendful")
     lat_delay = model.lat_delay + model.LAT_SMOOTH_SECONDS
+    if lat_delay_extra_table is not None:
+      lat_delay = lat_delay_with_extra(model.lat_delay, v_ego, lat_delay_extra_table) + model.LAT_SMOOTH_SECONDS
     if sm.updated["extrinsicsCalibration"] and sm.seen['narrowRoadCameraState'] and sm.seen['deviceState']:
       device_from_calib_euler = np.array(sm["extrinsicsCalibration"].rpyCalib, dtype=np.float32)
       dc = DEVICE_CAMERAS[(str(sm['deviceState'].deviceType), str(sm['narrowRoadCameraState'].sensor))]

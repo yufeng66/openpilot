@@ -111,6 +111,11 @@ class UIStateSP:
         self.onroad_brightness_timer = self.onroad_brightness_timer_param * gui_app.target_fps
 
   @property
+  def lead_marker_available(self) -> bool:
+    # With stock cruise the marker is drawn only when radar points measure the lead, not for a vision-only car
+    return self.has_longitudinal_control or (self.CP is not None and not self.CP.radarUnavailable)
+
+  @property
   def onroad_brightness_timer_expired(self) -> bool:
     return self.onroad_brightness != OnroadBrightness.AUTO and self.onroad_brightness_timer == 0
 

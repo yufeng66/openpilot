@@ -1433,6 +1433,10 @@
                 {
                   "value": 4,
                   "label": "All"
+                },
+                {
+                  "value": 5,
+                  "label": "Rel+Gap"
                 }
               ],
               "visibility": [
