@@ -59,6 +59,8 @@ assert arch in [
 ]
 
 pkg_names = ['acados', 'capnproto', 'ffmpeg', 'json11', 'ncurses', 'zstd']
+if arch != 'Darwin':
+  pkg_names.append('libusb')  # for pandad on the comma three
 pkgs = [importlib.import_module(name) for name in pkg_names]
 acados = pkgs[pkg_names.index('acados')]
 ffmpeg = pkgs[pkg_names.index('ffmpeg')]

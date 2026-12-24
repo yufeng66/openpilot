@@ -9,12 +9,18 @@
 #include "openpilot/cereal/messaging/messaging.h"
 #include "common/swaglog.h"
 #include "common/util.h"
+#include "common/hardware/hw.h"
 
 const bool PANDAD_MAXOUT = getenv("PANDAD_MAXOUT") != nullptr;
 
 Panda::Panda(std::string serial) {
-  handle = std::make_unique<PandaSpiHandle>(serial);
-  LOGW("connected to %s over SPI", serial.c_str());
+  if (uses_usb()) {
+    handle = std::make_unique<PandaUsbHandle>(serial);
+    LOGW("connected to %s over USB", serial.c_str());
+  } else {
+    handle = std::make_unique<PandaSpiHandle>(serial);
+    LOGW("connected to %s over SPI", serial.c_str());
+  }
 
   hw_type = get_hw_type();
   can_reset_communications();
@@ -24,8 +30,17 @@ std::string Panda::hw_serial() {
   return handle->hw_serial;
 }
 
+bool Panda::connected() {
+  return handle->connected;
+}
+
+bool Panda::uses_usb() {
+  // the comma three also has an SPI device, but there's no panda on it
+  return Hardware::get_device_type() == cereal::InitData::DeviceType::TICI;
+}
+
 std::vector<std::string> Panda::list() {
-  return PandaSpiHandle::list();
+  return uses_usb() ? PandaUsbHandle::list() : PandaSpiHandle::list();
 }
 
 void Panda::set_safety_model(cereal::CarParams::SafetyModel safety_model, uint16_t safety_param) {
@@ -180,7 +195,10 @@ void Panda::pack_can_buffer(const capnp::List<cereal::CanData>::Reader &can_data
 
 void Panda::can_send(const capnp::List<cereal::CanData>::Reader &can_data_list) {
   pack_can_buffer(can_data_list, [=](uint8_t* data, size_t size) {
-    handle->bulk_write(3, data, size);
+    if (handle->bulk_write(3, data, size) < 0) {
+      // the panda may have the start of a message, drop it so that the next one is read correctly
+      can_reset_communications();
+    }
   });
 }
 
@@ -195,7 +213,7 @@ bool Panda::can_receive(std::vector<can_frame>& out_vec) {
     handle->bulk_read(0xab, junk, RECV_SIZE - recv);
   }
 
-  bool ret = true;
+  bool ret = recv >= 0;
   if (recv > 0) {
     receive_buffer_size += recv;
     ret = unpack_can_buffer(receive_buffer, receive_buffer_size, out_vec);

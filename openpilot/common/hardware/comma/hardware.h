@@ -41,6 +41,10 @@ public:
     std::ofstream("/sys/class/leds/led:switch_2/brightness") << value << "\n";
   }
 
+  // the main board's power monitor, in mV and mA. 0 if it can't be read
+  static int get_voltage() { return std::atoi(util::read_file(power_monitor() + "/in1_input").c_str()); }
+  static int get_current() { return std::atoi(util::read_file(power_monitor() + "/curr1_input").c_str()); }
+
   static std::map<std::string, std::string> get_init_logs(bool route_log = false) {
     std::map<std::string, std::string> ret = {
       {"/BUILD", util::read_file("/BUILD")},
@@ -67,5 +71,17 @@ public:
     }
 
     return ret;
+  }
+
+private:
+  // same as power_monitor() in hardware.py: by name since the numbering depends on the probe order,
+  // and the comma three's power monitor may have another name
+  static std::string power_monitor() {
+    static std::string path;
+    for (int i = 0; path.empty() && i < 32; i++) {
+      std::string dir = "/sys/class/hwmon/hwmon" + std::to_string(i);
+      if (util::strip(util::read_file(dir + "/name")) == "ina231") path = dir;
+    }
+    return path.empty() ? "/sys/class/hwmon/hwmon1" : path;
   }
 };

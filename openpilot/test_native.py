@@ -8,6 +8,7 @@ from openpilot.common.test import OpenpilotTestCase
 
 NATIVE_TESTS = (
   "openpilot/common/tests/test_swaglog",
+  "openpilot/selfdrive/pandad/tests/test_panda_usb",
   "openpilot/selfdrive/pandad/tests/test_pandad_canprotocol",
   "openpilot/tools/cabana/tests/test_dbc_core",
 )

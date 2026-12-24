@@ -9,10 +9,17 @@ void pandad_main_thread(std::string serial);
 
 // deprecated devices
 static const std::vector<cereal::PandaState::PandaType> SUPPORTED_PANDA_TYPES = {
+  cereal::PandaState::PandaType::DOS,
   cereal::PandaState::PandaType::RED_PANDA,
   cereal::PandaState::PandaType::TRES,
   cereal::PandaState::PandaType::CUATRO,
 };
+
+struct PowerReading {
+  uint32_t voltage;  // mV
+  uint32_t current;  // mA
+};
+PowerReading choose_power_reading(bool use_sensor, int sensor_voltage, int sensor_current, const health_t &health);
 
 
 class PandaSafety {

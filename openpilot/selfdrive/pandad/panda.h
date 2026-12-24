@@ -44,17 +44,16 @@ struct can_frame {
 
 
 class Panda {
-private:
-  std::unique_ptr<PandaSpiHandle> handle;
-
 public:
   Panda(std::string serial);
 
   cereal::PandaState::PandaType hw_type = cereal::PandaState::PandaType::UNKNOWN;
 
   std::string hw_serial();
+  bool connected();
 
   // Static functions
+  static bool uses_usb();  // is the internal panda on USB instead of SPI?
   static std::vector<std::string> list();
 
   // Panda functionality
@@ -79,6 +78,7 @@ public:
 
 protected:
   // for unit tests
+  std::unique_ptr<PandaCommsHandle> handle;
   uint8_t receive_buffer[RECV_SIZE + sizeof(can_header) + 64];
   uint32_t receive_buffer_size = 0;
 

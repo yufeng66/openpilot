@@ -1,5 +1,6 @@
 #include "selfdrive/pandad/pandad.h"
 
+#include <algorithm>
 #include <array>
 #include <bitset>
 #include <cassert>
@@ -22,6 +23,14 @@
 #define SATURATE_IL 1000
 
 ExitHandler do_exit;
+
+bool check_connected(Panda *panda) {
+  if (!panda->connected()) {
+    do_exit = true;
+    return false;
+  }
+  return true;
+}
 
 bool process_mads_heartbeat(SubMaster *sm) {
   const auto &mads = (*sm)["selfdriveStateSP"].getSelfdriveStateSP().getMads();
@@ -68,7 +77,7 @@ void can_send_thread(Panda *panda, bool fake_send) {
   subscriber->setTimeout(100);
 
   // run as fast as messages come in
-  while (!do_exit) {
+  while (!do_exit && check_connected(panda)) {
     std::unique_ptr<Message> msg(subscriber->receive());
     if (!msg) {
       continue;
@@ -235,6 +244,35 @@ std::optional<bool> send_panda_states(PubMaster *pm, Panda *panda, bool is_onroa
   return ignition_local;
 }
 
+// The comma three's panda can't measure the car's voltage, its main board can.
+PowerReading choose_power_reading(bool use_sensor, int sensor_voltage, int sensor_current, const health_t &health) {
+  if (!use_sensor) {
+    return {health.voltage_pkt, health.current_pkt};
+  }
+  if (sensor_voltage <= 0) {
+    // a low value would shut the device down, so use the one that power monitoring starts with
+    cloudlog_rl(1, 60000, CLOUDLOG_ERROR, "failed to read the voltage, using 12 V");
+    return {12000U, 0U};
+  }
+  return {(uint32_t)sensor_voltage, (uint32_t)std::max(sensor_current, 0)};
+}
+
+static PowerReading get_power_reading(const health_t &health) {
+  int voltage = 0, current = 0;
+#if __COMMA_HARDWARE__
+  if (Panda::uses_usb()) {
+    double read_time = millis_since_boot();
+    voltage = Hardware::get_voltage();
+    current = Hardware::get_current();
+    read_time = millis_since_boot() - read_time;
+    if (read_time > 50) {
+      LOGW("reading the power monitor took %lfms", read_time);
+    }
+  }
+#endif
+  return choose_power_reading(Panda::uses_usb(), voltage, current, health);
+}
+
 void send_peripheral_state(Panda *panda, PubMaster *pm) {
   auto health_opt = panda->get_state();
   if (!health_opt) {
@@ -248,9 +286,9 @@ void send_peripheral_state(Panda *panda, PubMaster *pm) {
   auto ps = evt.initPeripheralState();
   ps.setPandaType(panda->hw_type);
 
-  health_t health = *health_opt;
-  ps.setVoltage(health.voltage_pkt);
-  ps.setCurrent(health.current_pkt);
+  const PowerReading power = get_power_reading(*health_opt);
+  ps.setVoltage(power.voltage);
+  ps.setCurrent(power.current);
 
   uint16_t fan_speed_rpm = panda->get_fan_speed();
   ps.setFanSpeedRpm(fan_speed_rpm);
@@ -367,7 +405,7 @@ void pandad_run(Panda *panda) {
   bool always_offroad = false;
 
   // Main loop: receive CAN first, then process lower priority panda and peripheral state.
-  while (!do_exit) {
+  while (!do_exit && check_connected(panda)) {
     can_recv(panda, &pm);
 
     // Process peripheral state at 20 Hz
@@ -429,9 +467,16 @@ void pandad_main_thread(std::string serial) {
   LOGW("connecting to panda: %s", serial.c_str());
 
   Panda *panda = nullptr;
+  int attempts = 0;
   while (!do_exit) {
     panda = connect(serial);
     if (panda) break;
+
+    // a USB panda can be gone or in its bootstub, exit so that pandad.py resets it
+    if (Panda::uses_usb() && ++attempts >= 50) {
+      LOGE("failed to connect to panda, exiting");
+      return;
+    }
     util::sleep_for(100);
   }
 
