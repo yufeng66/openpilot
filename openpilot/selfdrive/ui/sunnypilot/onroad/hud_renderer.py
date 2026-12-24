@@ -11,6 +11,8 @@ from openpilot.selfdrive.ui.mici.onroad.torque_bar import TorqueBar
 from openpilot.selfdrive.ui.sunnypilot.onroad.developer_ui import DeveloperUiRenderer, DeveloperUiState, get_bottom_dev_ui_offset
 from openpilot.selfdrive.ui.sunnypilot.onroad.road_name import RoadNameRenderer
 from openpilot.selfdrive.ui.sunnypilot.onroad.rocket_fuel import RocketFuel
+from openpilot.selfdrive.ui.sunnypilot.onroad.round_gauge import round_gauges
+from openpilot.selfdrive.ui.sunnypilot.onroad.round_gauge_logic import GaugeInputs, speed_limit_display
 from openpilot.selfdrive.ui.sunnypilot.onroad.speed_limit import SpeedLimitRenderer
 from openpilot.selfdrive.ui.sunnypilot.onroad.smart_cruise_control import SmartCruiseControlRenderer
 from openpilot.selfdrive.ui.sunnypilot.onroad.turn_signal import TurnSignalController
@@ -21,8 +23,10 @@ from openpilot.selfdrive.ui.onroad.hud_renderer import HudRenderer, UI_CONFIG, F
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.lib.multilang import tr
 from openpilot.system.ui.lib.text_measure import measure_text_cached
+from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.common import Mode as SpeedLimitMode
 
 SLA_ACTIVE_COLOR = rl.Color(0x91, 0x9b, 0x95, 0xff)
+ENGINE_RPM_BRANDS = ("honda",)  # whose car state fills carState.deprecated.engineRpm
 
 
 class HudRendererSP(HudRenderer):
@@ -128,8 +132,30 @@ class HudRendererSP(HudRenderer):
   def _draw_current_speed(self, rect: rl.Rectangle) -> None:
     self.speed_renderer.render(rect)
 
+  def _gauge_inputs(self) -> GaugeInputs:
+    sm = ui_state.sm
+    if not ui_state.received_since_started("carState"):
+      return GaugeInputs(speed=0.0, is_metric=ui_state.is_metric)
+
+    limit_current = sm.alive["carStateSP"] and sm.valid["carStateSP"] and ui_state.received_since_started("carStateSP")
+    has_rpm = ui_state.CP is not None and ui_state.CP.brand in ENGINE_RPM_BRANDS
+    angle_steering = sm["controlsState"].lateralControlState.which() == "angleState"
+    return GaugeInputs(
+      speed=self.speed_renderer.speed,
+      is_metric=ui_state.is_metric,
+      engaged=ui_state.status == UIStatus.ENGAGED,
+      cruise_available=self.is_cruise_available,
+      set_speed=self.set_speed if self.is_cruise_set else None,
+      speed_limit=speed_limit_display(sm["carStateSP"].speedLimit, limit_current and ui_state.speed_limit_mode != SpeedLimitMode.off, ui_state.is_metric),
+      engine_rpm=sm["carState"].deprecated.engineRpm if has_rpm else None,
+      steering_angle_deg=sm["carState"].steeringAngleDeg if angle_steering else None,
+    )
+
   def _render(self, rect: rl.Rectangle) -> None:
-    super()._render(rect)
+    # the gauges show the speeds and the limit. without text at the top, its gradient isn't needed either
+    gauges = round_gauges.render(rect, self._gauge_inputs)
+    if not gauges:
+      super()._render(rect)
 
     if ui_state.torque_bar:
       torque_rect = rect
@@ -139,7 +165,8 @@ class HudRendererSP(HudRenderer):
 
     self.developer_ui.render(rect)
     self.road_name_renderer.render(rect)
-    self.speed_limit_renderer.render(rect)
+    if not gauges:
+      self.speed_limit_renderer.render(rect)
     self.smart_cruise_control_renderer.render(rect)
     self.turn_signal_controller.render(rect)
     self.circular_alerts_renderer.render(rect)
