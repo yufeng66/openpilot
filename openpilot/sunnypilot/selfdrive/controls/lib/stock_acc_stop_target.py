@@ -21,14 +21,22 @@ on the new minimum):
      target), recomputed every frame, at most CAP, at least FLOOR_A at a crawl, falling at most JD_TRUST m/s^3. X* moves nearer at once but farther
      only at R_FAR m/s (a brief wrong plan must not release the brake), a frame or two without a stop in the plan are held (HOLD_S), and a plan that
      no longer shows a stop for HOLD_S ends the trust (a green light: the car is released gently).
+     The end of the stop (switch "steady_stop", OFF by default): once less than D_MIN is left the formula is only v^2 / 2, so the request falls
+     away with the speed, the car creeps on for one to two seconds at 0.4 m/s and the car's own hold then grabs. With the switch on the request
+     is released along a line over the speed instead: END_A at V_END, END_K more per m/s. The line is never deeper than the request of the frame
+     before: it only slows the release, it never adds braking, and in this stop the module's own request is never lighter than without it. (When
+     the target is given up, RELEASE starts from a deeper request, so the module is back in IDLE, and ready for a next stop, up to about half a
+     second later. The planner's final request can differ in rare cases, because its forced deceleration and the curve speed rule see the deeper
+     request: review of 2026-12-27, findings marked LOW.)
   3. STOP. From v < V_END the module reports should_stop, so LongControl enters 'stopping' and the car controller's network stop hold holds the car.
      The hold ends when the model's own shouldStop takes over, or STOP_DWELL_S after the stop, or on gas / a lead / a reset. The module never holds
      the car longer than that: the network's own decision (shouldStop, its request) decides the go as before.
   4. DONE. After a stop the module is silent until the car has moved off (REARM_V): at a stop sign the network drives away after the stop as today.
 
 The numbers come from the study of 12-19/20 and a closed-loop what-if.
-Switches (live tune HyundaiStockAccTune, read at the planner's start): "stop_target" (steps 2 to 4) and
-"early_brake" (step 1), both on by default. Pure Python: the logger and math only, so the tests and the replay scripts can use it alone.
+Switches (live tune HyundaiStockAccTune, read at the planner's start): "stop_target" (steps 2 to 4) and "early_brake" (step 1), both on by
+default, and "steady_stop" (the end of step 2), off by default: {"steady_stop": true} switches it on. Pure Python: the logger and math only, so
+the tests and the replay scripts can use it alone.
 """
 import math
 from dataclasses import dataclass
@@ -82,6 +90,9 @@ class StopTargetParams:
   r_far: float = 2.0         # m/s, X* may move farther away at this rate (nearer: at once)
   hold_s: float = 1.0        # s, a plan without a stop reading is held this long
   crawl_v: float = 1.0       # m/s, below this speed the target is held without a reading until the car has stopped (the plan has no stop point ahead any more)
+  # the end of the target (only with the switch steady_stop, off by default)
+  end_a: float = 1.0         # m/s^2, the request that is left at v_end (the car then brakes about 0.8, the level that its own hold keeps after the stop flag)
+  end_k: float = 0.7         # 1/s, ... and this much more per m/s above it
   # the end
   v_end: float = 0.3         # m/s, the car is stopped below this: should_stop
   stop_a: float = 0.5        # m/s^2, the request while stopped (negative)
@@ -111,11 +122,13 @@ class StockAccStopTarget:
   """Call update() once per planner frame while Stock+Model runs and the planner is engaged, reset() when it is not. Allocation: none per call
   but the output object (reused)."""
 
-  def __init__(self, dt: float = DT, stop_target: bool = True, early_brake: bool = True, params: StopTargetParams = DEFAULT):
+  def __init__(self, dt: float = DT, stop_target: bool = True, early_brake: bool = True, params: StopTargetParams = DEFAULT,
+               steady_stop: bool = False):
     self.dt = dt
     self.p = params
     self.stop_target = bool(stop_target)
     self.early_brake = bool(early_brake)
+    self.steady_stop = bool(steady_stop)
     n = lambda s: max(1, round(s / dt))  # noqa: E731
     self.arm_n, self.rel_n, self.trust_n = n(params.arm_s), n(params.rel_s), n(params.trust_s)
     self.hold_n, self.lead_on_n, self.dwell_n = n(params.hold_s), n(params.lead_on_s), n(params.stop_dwell_s)
@@ -245,6 +258,9 @@ class StockAccStopTarget:
       a = p.cap if need is None else min(p.cap, need)
       if v < p.floor_v:
         a = max(a, p.floor_a)
+      if self.steady_stop and need is not None and self.x_goal - p.margin - self.odo < p.d_min and math.isfinite(self._a_mod):
+        # the target is reached: let go along the line, never deeper than the request of the frame before
+        a = max(a, min(p.end_a + p.end_k * max(v - p.v_end, 0.0), -self._a_mod, p.cap))
       a_des = -a
       if self._no_read > 0 and math.isfinite(self._a_mod):
         a_des = max(a_des, self._a_mod)  # the plan shows no stop reading: the brake does not get deeper (a false stop plan of 0.4 s must not cost 1.5 m/s^2)

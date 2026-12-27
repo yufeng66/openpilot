@@ -71,7 +71,7 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
         if switches.urgent_release:  # the hold and the slow rise after urgent braking
           self.urgent_release = StockAccUrgentRelease(dt)
       if switches.stop_target or switches.early_brake:  # one module for the stop-point target and the gentle early braking
-        self.stop_rule = StockAccStopTarget(dt, stop_target=switches.stop_target, early_brake=switches.early_brake)
+        self.stop_rule = StockAccStopTarget(dt, stop_target=switches.stop_target, early_brake=switches.early_brake, steady_stop=switches.steady_stop)
       if switches.curve_speed:  # the curve speed rule, a last resort
         self.curve_rule = StockAccCurveSpeed(dt, steer=self._curve_speed_steer(CP_SP))
       if switches.glide:  # the glide before a planned slowdown

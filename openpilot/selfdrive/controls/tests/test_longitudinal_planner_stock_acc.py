@@ -880,8 +880,9 @@ class TestPlannerModes(unittest.TestCase):
 
 
 class TestTuneSwitches(unittest.TestCase):
-  """the live tune in the planner: seven switches, and nothing else of it changes the planner"""
-  DEFAULTS = {'urgent': True, 'urgent_release': True, 'stop_target': True, 'early_brake': True, 'curve_drop': True, 'curve_speed': True, 'glide': True}
+  """the live tune in the planner: eight switches, and nothing else of it changes the planner"""
+  DEFAULTS = {'urgent': True, 'urgent_release': True, 'stop_target': True, 'early_brake': True, 'steady_stop': False, 'curve_drop': True,
+              'curve_speed': True, 'glide': True}
 
   @staticmethod
   def parts(tune, **patch):
@@ -891,8 +892,8 @@ class TestTuneSwitches(unittest.TestCase):
       params.return_value.get_bool.return_value = False
       p = planner(3)
     return {'urgent': p.urgent_rule is not None, 'urgent_release': p.urgent_release is not None, 'stop_target': p.stop_rule.stop_target,
-            'early_brake': p.stop_rule.early_brake, 'curve_drop': p.model_gate.curve_drop, 'curve_speed': p.curve_rule is not None,
-            'glide': p.glide is not None}
+            'early_brake': p.stop_rule.early_brake, 'steady_stop': p.stop_rule.steady_stop, 'curve_drop': p.model_gate.curve_drop,
+            'curve_speed': p.curve_rule is not None, 'glide': p.glide is not None}
 
   def test_each_switch_works_alone(self):
     self.assertEqual(self.parts(None), self.DEFAULTS)

@@ -3,7 +3,9 @@ Controller 4's stop-point target and gentle early braking (stock_acc_stop_target
 The plans are the model's own shape: constant deceleration to a stop at a ground place X* (or to a slow roll), on ModelConstants.T_IDXS.
 """
 import dataclasses
+import hashlib
 import math
+import random
 import unittest
 
 from openpilot.selfdrive.modeld.constants import ModelConstants
@@ -824,6 +826,186 @@ class TestSlowedByAGlide(unittest.TestCase):
         logs.append(c.run(12.0).log)
       for log in logs[1:]:
         self.assertEqual(log, logs[0])
+
+
+def approaches():
+  """constructed approaches, by name: the frames (the arguments of update) that a perfect car sees which follows the module with the switch
+  steady_stop off, and what the module gave: (state, a_req, should_stop, remaining)"""
+  out = {}
+
+  def drive(name, v, xs, act=None, vmin=0.0, secs=20.0, a_base=0.0, moves_off=2.0):
+    c = ClosedLoop(v=v, xs=xs, vmin=vmin, a_cruise=a_base)
+    frames, given = [], []
+    real = c.m.update
+
+    def spy(*a):
+      o = real(*a)
+      frames.append(a)
+      given.append((o.state, o.a_req, o.should_stop, o.remaining))
+      return o
+    c.m.update = spy
+    for i in range(round(secs / DT)):
+      c.step(**(act(i, c, c.xs - DEFAULT.margin - c.x) if act else {}))
+      if c.m.state == S.DONE and moves_off:
+        c.v = min(c.v + 0.1, moves_off)
+    out[name] = (frames, given)
+
+  gone = {}
+
+  def green(name, v_max):  # the plan shows no stop from the moment when less than 0.8 m is left and the car is slower than v_max
+    def act(i, c, left):
+      if left < 0.8 and c.v < v_max:
+        gone[name] = True
+      return {'plan': plan_cruise(c.v + 2.0)} if name in gone else {}
+    return act
+
+  drive('plain', 12.0, 50.0)
+  drive('slow car, near stop', 7.0, 20.0, a_base=0.3)
+  drive('late stop plan', 10.0, 40.0, lambda i, c, left: {'plan': plan_cruise(c.v)} if c.x < 6.0 else {})
+  drive('very late stop plan', 10.0, 40.0, lambda i, c, left: {'plan': plan_cruise(c.v)} if c.x < 8.0 else {})  # (the car rolls past the target)
+  drive('plan brakes late', 11.0, 55.0, lambda i, c, left: {'plan': plan_late(c.v, c.xs - c.x)} if c.v > 1.0 and c.xs - c.x > 1.0 else {})
+  drive('plan comes and goes', 11.0, 50.0, lambda i, c, left: {'plan': plan_cruise(c.v)} if i % 23 < 6 else {})
+  drive('stop point moves', 11.0, 42.0, lambda i, c, left: {'xs': 42.0 + 2.5 * math.sin(i / 9.0)})
+  drive('roll plan', 10.0, 40.0, vmin=1.2)
+  drive('lead in the last metre', 11.0, 42.0, lambda i, c, left: {'lead': (True, 5.0)} if left < 0.7 else {})
+  drive('green light in the last metre', 11.0, 42.0, green('fast', 1.9), a_base=0.4)
+  drive('green light at a crawl', 11.0, 42.0, green('crawl', 0.9), a_base=0.4)
+  drive('model stop', 11.0, 42.0, lambda i, c, left: {'model_stop': c.v < 0.2})
+  return out
+
+
+def replay(m, frames):
+  given = []
+  for a in frames:
+    o = m.update(*a)
+    given.append((o.state, o.a_req, o.should_stop, o.remaining))
+  return given
+
+
+class TestSteadyStop(unittest.TestCase):
+  """the switch steady_stop (off by default): with less than d_min left the request is let go along a line over the speed"""
+  # sha256 of what the module of commit 7580c56b3b (before the switch existed) gives on approaches(), numbers with 9 decimals
+  BEFORE = '1239476bd7ee09e289d5570c23e9ee87518ef126240954dc09f1b7d960d0e3bf'
+  P = DEFAULT
+
+  def line(self, v):
+    return min(self.P.end_a + self.P.end_k * max(v - self.P.v_end, 0.0), self.P.cap)
+
+  def test_off_is_the_module_as_it_was(self):
+    self.assertFalse(StockAccStopTarget(DT).steady_stop)
+    text = []
+    for name, (frames, given) in approaches().items():
+      self.assertEqual(replay(StockAccStopTarget(DT, steady_stop=False), frames), given, name)
+      text += [name] + [f'{st} {a_req:.9f} {int(stop)} {rem:.9f}' for st, a_req, stop, rem in given]
+    self.assertEqual(hashlib.sha256('\n'.join(text).encode()).hexdigest(), self.BEFORE)
+
+  def check_pair(self, frames, name):
+    """the same frames with the switch off and on, frame by frame. Returns (the number of frames that differ, the ones with the line at work)"""
+    p, off, on = self.P, StockAccStopTarget(DT), StockAccStopTarget(DT, steady_stop=True)
+    prev, differ, acts = INF, 0, []
+    for i, f in enumerate(frames):
+      a, b = off.update(*f), on.update(*f)
+      msg = (name, i)
+      v = max(f[0], 0.0)
+      self.assertLessEqual(b.a_req, a.a_req, msg)          # never lighter than without the rule
+      self.assertGreaterEqual(b.a_req, -p.cap - 1e-12, msg)
+      self.assertEqual(b.should_stop, a.should_stop, msg)  # the stop flag as today
+      if b.state != a.state:  # the release ends when the request has reached the planner's own: from a deeper request that is a little later
+        self.assertEqual((b.state, a.state), (S.RELEASE, S.IDLE), msg)
+      if b.state == S.TRUST and b.remaining < p.d_min and prev < INF:
+        formula = min(max(v * v / 2.0, p.floor_a if v < p.floor_v else 0.0), p.cap)
+        self.assertGreaterEqual(b.a_req, min(prev, -formula) - 1e-12, msg)  # only today's formula may go deeper than the frame before
+        if b.a_req < a.a_req:
+          acts.append((v, b.a_req, prev))
+      elif b.state in (S.STOP, S.RELEASE) and prev < INF:
+        self.assertGreaterEqual(b.a_req, min(prev, -p.stop_a if b.state == S.STOP else f[5]) - 1e-12, msg)
+      elif b.a_req != a.a_req:  # let go again (the target moved away): back to today's request, at today's rise rate
+        self.assertAlmostEqual(b.a_req - prev, p.ju_trust * DT, places=9, msg=msg)
+      differ += b.a_req != a.a_req
+      prev = b.a_req
+    return differ, acts
+
+  def test_on_never_lighter_and_never_deeper_than_the_frame_before(self):
+    for name, (frames, _) in approaches().items():
+      differ, _ = self.check_pair(frames, name)
+      self.assertGreater(differ, 5, name)  # (the rule was at work in every one of them)
+
+  def test_on_with_random_inputs(self):
+    differ = 0
+    for seed in range(150):
+      r = random.Random(seed)
+      v, xs, x, plan_kind, lead, frames = r.uniform(6.5, 13.0), r.uniform(18.0, 60.0), 0.0, 0, (False, 0.0), []
+      for _ in range(400):
+        if r.random() < 0.04:
+          plan_kind = r.choice((0, 0, 0, 1, 2, 3))
+        if r.random() < 0.01:
+          lead = r.choice(((False, 0.0), (False, 0.0), (True, r.uniform(2.0, 40.0)), (True, math.nan)))
+        if r.random() < 0.02:
+          xs += r.uniform(-4.0, 4.0)
+        d = xs - x
+        pos, vel = (plan_stop(v, d) if plan_kind == 0 else plan_stop(v, d, vmin=r.uniform(0.5, 2.8)) if plan_kind == 1 else plan_cruise(v)
+                    if plan_kind == 2 else ([math.nan] * 33, [math.nan] * 33))
+        frames.append((v, pos, vel, *lead, r.uniform(-1.5, 0.8), v < 0.2 and r.random() < 0.1, r.random() < 0.002))
+        need = v * v / (2.0 * max(d - DEFAULT.margin, 0.7))
+        v = max(v + (r.uniform(-1.3, 0.3) * min(need, 3.0) + r.uniform(-0.8, 0.8)) * DT, 0.0)
+        x += v * DT
+      differ += self.check_pair(frames, seed)[0]
+    self.assertGreater(differ, 500)
+
+  def last_metre(self, on, a_mod, left=0.9):
+    """the module in the target with `left` metres left (less one frame's travel) and the request a_mod, and the plan that keeps it there"""
+    m = StockAccStopTarget(DT, steady_stop=on)
+    run(m, 10.0, plan_stop(10.0, 40.0), 10)
+    self.assertEqual(m.state, S.TRUST)
+    m._a_mod, m._raw, m.x_goal = a_mod, [], m.odo + DEFAULT.margin + left
+    return m, ([DEFAULT.margin + left] * 33, [0.0] * 33)
+
+  def test_the_values_of_the_line(self):
+    # the car in the last metre with the cap as the request of the frame before; the speed then stays: the request settles on the line
+    for v, a in ((2.0, 2.0), (1.0, 1.49), (0.5, 1.14), (0.3, 1.0)):
+      for on, want in ((True, a), (False, max(v * v / 2.0, DEFAULT.floor_a))):
+        m, plan = self.last_metre(on, -DEFAULT.cap)
+        prev = -DEFAULT.cap
+        for _ in range(40):
+          out = run(m, v, plan)
+          self.assertEqual(out.state, S.TRUST)
+          self.assertLessEqual(out.a_req - prev, DEFAULT.ju_trust * DT + 1e-9)  # the rise is limited as today
+          prev = out.a_req
+        self.assertAlmostEqual(prev, -want, places=9, msg=(v, on))
+    # a lighter request of the frame before: the line does not make it deeper
+    m, plan = self.last_metre(True, -0.6)
+    for _ in range(10):
+      self.assertAlmostEqual(run(m, 1.0, plan).a_req, -0.6, places=9)
+    # a request of the frame before beyond the cap (the planner's own at the start): the line does not hold it there
+    m, plan = self.last_metre(True, -3.0)
+    self.assertAlmostEqual(run(m, 5.0, plan, 20).a_req, -DEFAULT.cap, places=9)
+
+  def test_nothing_changes_before_the_last_metre(self):
+    m, plan = self.last_metre(True, -DEFAULT.cap, left=1.2)  # 1.15 m left after the frame's travel
+    out = run(m, 1.0, plan, 60)
+    self.assertAlmostEqual(out.remaining, 1.15, places=6)
+    self.assertAlmostEqual(out.a_req, -1.0 / (2.0 * 1.15), places=6)
+
+  def test_the_stopped_state_and_the_end_of_the_target_as_today(self):
+    frames, given = approaches()['plain']
+    on = replay(StockAccStopTarget(DT, steady_stop=True), frames)
+    k = next(i for i, g in enumerate(given) if g[0] == S.STOP)
+    self.assertLess(frames[k][0], DEFAULT.v_end)
+    self.assertGreaterEqual(frames[k - 1][0], DEFAULT.v_end)
+    self.assertEqual([g[0] for g in on], [g[0] for g in given])
+    self.assertEqual([g[2] for g in on], [g[2] for g in given])
+    n = sum(g[0] == S.STOP for g in on)
+    self.assertAlmostEqual(on[k + n - 1][1], -DEFAULT.stop_a, places=9)  # the request while stopped settles at stop_a, as today
+    for i in range(k, k + n):
+      self.assertLessEqual(on[i][1] - on[i - 1][1], DEFAULT.ju_trust * DT + 1e-9)
+    # the target is given up (a green light, a lead): RELEASE in the same frame, and the brake comes off at the same rate
+    for name in ('green light in the last metre', 'lead in the last metre'):
+      frames, given = approaches()[name]
+      on = replay(StockAccStopTarget(DT, steady_stop=True), frames)
+      k = next(i for i, g in enumerate(given) if g[0] == S.RELEASE)
+      self.assertEqual(next(i for i, g in enumerate(on) if g[0] == S.RELEASE), k, name)
+      self.assertAlmostEqual(on[k][1] - on[k - 1][1], DEFAULT.ju_rel * DT, places=9, msg=name)
+      self.assertLess(sum(g[0] == S.RELEASE for g in on) * DT, 1.0, name)
 
 
 if __name__ == '__main__':
