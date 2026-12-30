@@ -227,6 +227,13 @@ def load_manifest(manifest_path: str) -> list[dict]:
   with open(manifest_path) as f:
     update = json.load(f)
 
+  # this branch is for the comma three only: its agnos.json holds the comma three's bootloaders, which would ruin a comma 3X or four
+  if not is_tici():
+    raise RuntimeError(f"{manifest_path}: this branch is for the comma three only")
+  missing = (TICI_PARTITIONS | TICI_BOOTLOADERS.keys()) - {p['name'] for p in update}
+  if missing:
+    raise RuntimeError(f"{manifest_path} is not complete: {sorted(missing)}")
+
   # the comma three has different bootloaders, the ones for the comma 3X and four brick it
   if is_tici():
     extra = {p['name'] for p in update if p['name'] not in TICI_PARTITIONS and TICI_BOOTLOADERS.get(p['name']) != p['hash_raw'].lower()}
