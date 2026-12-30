@@ -1113,7 +1113,7 @@ class TestUnitProfile(unittest.TestCase):
     """the speed and the distance stay: the request settles"""
     m = self.make()
     run(m, 10.0, plan_stop(10.0, 40.0), 10)
-    m._a_mod, m._soft = a_mod, 0
+    m._a_mod = a_mod
     for _ in range(n):
       m._raw, m.x_goal = [], m.odo + self.P.margin + left + v * DT
       out = run(m, v, ([0.0] * 33, [0.0] * 33), a_base=a_base)
@@ -1134,39 +1134,16 @@ class TestUnitProfile(unittest.TestCase):
       _, out = self.last_metre(v, -2.7, -p.cap)
       self.assertAlmostEqual(out.a_req, -(p.end_a + p.end_k * (v - p.v_end)), places=6)
 
-  def test_the_early_stop_report_and_its_conditions(self):
+  def test_the_stop_report_is_the_one_without_the_switch(self):
+    # only below v_end, at any request and distance; then the dwell time of the stop runs at once
     p = self.P
-    m, out = self.last_metre(0.7, 0.4, -0.7, n=StockAccStopTarget(DT).flag_n)
-    self.assertEqual((out.state, out.should_stop), (S.STOP, True))
-    m, out = self.last_metre(0.7, 0.4, -0.7, n=m.flag_n - 1)
-    self.assertEqual(out.state, S.TRUST)                                     # not before flag_s
-    for kw in ({'v': 0.85, 'left': 0.4}, {'v': 0.7, 'left': 0.7}, {'v': 0.7, 'left': -2.7}, {'v': 0.7, 'left': 0.4, 'a_base': -1.0}):
-      self.assertEqual(self.last_metre(a_mod=-0.7, **kw)[1].state, S.TRUST, kw)  # too fast, too far, too far past it, the network brakes harder
-    m, out = self.last_metre(0.7, 0.4, -p.cap, n=10)
-    self.assertEqual(out.state, S.TRUST)                                     # the request is still deeper than flag_a
-    _, out = self.last_metre(0.29, 0.7, -p.cap, n=1)
-    self.assertEqual(out.state, S.STOP)                                      # below v_end always, as without the switch
-
-  def rolling(self):
-    m, out = self.last_metre(0.7, 0.4, -0.7)
-    self.assertEqual(out.state, S.STOP)
-    return m, ([0.0] * 33, [0.0] * 33)
-
-  def test_the_stop_after_an_early_report(self):
-    m, plan = self.rolling()
-    self.assertEqual(run(m, 0.5, plan, 40, model_stop=True).state, S.STOP)   # rolling: the model's stop does not end it, nor the dwell time
-    self.assertTrue(m.out.should_stop)
-    self.assertEqual(run(m, 0.0, plan, m.dwell_n - 1).state, S.STOP)         # the dwell time runs from the halt
-    self.assertEqual(run(m, 0.0, plan).state, S.DONE)
-    m, plan = self.rolling()
-    self.assertEqual(run(m, 0.5, plan, m.roll_n + m.dwell_n - 1).state, S.STOP)  # a car that does not halt: no longer than roll_s + stop_dwell_s
-    self.assertEqual(run(m, 0.5, plan, 2).state, S.DONE)
-    m, plan = self.rolling()
-    self.assertEqual(run(m, 1.1, plan).state, S.DONE)                        # it moves off
-    m, plan = self.rolling()
-    self.assertEqual(run(m, 0.5, plan, m.lead_on_n, lead=(True, 4.0)).state, S.RELEASE)
-    m, plan = self.rolling()
-    self.assertEqual(run(m, 0.5, plan, override=True).state, S.IDLE)
+    for left in (0.7, 0.4, -1.0, -2.7):
+      for a_mod in (-0.5, -0.7, -p.cap):
+        for v in (0.7, 0.4, 0.31):
+          self.assertEqual(self.last_metre(v, left, a_mod)[1].state, S.TRUST, (v, left, a_mod))
+        m, out = self.last_metre(0.29, left, a_mod, n=1)
+        self.assertEqual((out.state, out.should_stop), (S.STOP, True))
+        self.assertEqual(run(m, 0.5, ([0.0] * 33, [0.0] * 33), m.dwell_n).state, S.DONE)
 
   def test_the_target_is_kept_near_the_stop(self):
     p = self.P
@@ -1187,10 +1164,8 @@ class TestUnitProfile(unittest.TestCase):
       self.assertEqual(unit.v, 0.0)
       self.assertAlmostEqual(unit.x, today.x, delta=1.0)
       self.assertLess(unit.x, xs)
-      last = [next(e for e in c.log if e[2]) for c in (today, unit)]  # the first frame of the stop report
-      self.assertLess(last[0][3], self.P.v_end)
-      self.assertTrue(0.6 < last[1][3] < self.P.flag_v, last[1])
-      self.assertGreater(last[1][1], -self.P.flag_a)
+      for c in (today, unit):
+        self.assertLess(next(e for e in c.log if e[2])[3], self.P.v_end)  # the first frame of the stop report
 
   def test_unit_early(self):
     p = self.P

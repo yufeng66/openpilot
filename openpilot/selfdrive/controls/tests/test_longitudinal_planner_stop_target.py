@@ -127,14 +127,14 @@ class TestWiring(unittest.TestCase):
         self.assertEqual('no effect' in line.call_args[0][3], not want[0], tune)
 
   def test_unit_profile_through_the_planner(self):
-    # a car that follows the request: it stops near the place of today, and the stop is reported while it still rolls
+    # a car that follows the request: it stops near the place of today, and the stop is reported below 0.3 m/s as there
     a, b, c = (Drive(tune=t, a_e2e=-0.2, xs=60.0).run(20.0) for t in (None, '{"unit_profile": true}', '{"unit_early": true}'))
     self.assertEqual(a.log, c.log)  # unit_early alone: nothing
     self.assertEqual(b.v, 0.0)
     self.assertAlmostEqual(b.x, a.x, delta=1.0)
     va, vb = (next(e[3] for e in d.log if e[2]) for d in (a, b))
     self.assertLess(va, 0.3)
-    self.assertGreater(vb, 0.5)
+    self.assertLess(vb, 0.3)
 
   def test_steady_stop_through_the_planner(self):
     # the same frames through both planners (the car of the planner without it): never lighter, one stop flag, and the crawl gets a firmer request
