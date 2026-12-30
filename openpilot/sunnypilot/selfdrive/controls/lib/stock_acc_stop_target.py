@@ -21,7 +21,7 @@ on the new minimum):
      target), recomputed every frame, at most CAP, at least FLOOR_A at a crawl, falling at most JD_TRUST m/s^3. X* moves nearer at once but farther
      only at R_FAR m/s (a brief wrong plan must not release the brake), a frame or two without a stop in the plan are held (HOLD_S), and a plan that
      no longer shows a stop for HOLD_S ends the trust (a green light: the car is released gently).
-     The end of the stop (switch "steady_stop", OFF by default): once less than D_MIN is left the formula is only v^2 / 2, so the request falls
+     The end of the stop (switch "steady_stop", on by default): once less than D_MIN is left the formula is only v^2 / 2, so the request falls
      away with the speed, the car creeps on for one to two seconds at 0.4 m/s and the car's own hold then grabs. With the switch on the request
      is released along a line over the speed instead: END_A at V_END, END_K more per m/s. The line is never deeper than the request of the frame
      before: it only slows the release, it never adds braking, and in this stop the module's own request is never lighter than without it. (When
@@ -34,9 +34,10 @@ on the new minimum):
   4. DONE. After a stop the module is silent until the car has moved off (REARM_V): at a stop sign the network drives away after the stop as today.
 
 The numbers come from the study of 12-19/20 and a closed-loop what-if.
-Switches (live tune HyundaiStockAccTune, read at the planner's start): "stop_target" (steps 2 to 4) and "early_brake" (step 1), both on by
-default, and "steady_stop" (the end of step 2), off by default: {"steady_stop": true} switches it on. Pure Python: the logger and math only, so
-the tests and the replay scripts can use it alone.
+Switches (live tune HyundaiStockAccTune, read at the planner's start): "stop_target" (steps 2 to 4), "early_brake" (step 1) and "steady_stop"
+(the end of step 2), all on by default: {"steady_stop": false} switches the last one off. The defaults are in opendbc's PlannerSwitches, and the
+planner always passes all three (the constructor below keeps steady_stop=False: a module made without the switch is the one before it existed).
+Pure Python: the logger and math only, so the tests and the replay scripts can use it alone.
 """
 import math
 from dataclasses import dataclass
@@ -90,7 +91,7 @@ class StopTargetParams:
   r_far: float = 2.0         # m/s, X* may move farther away at this rate (nearer: at once)
   hold_s: float = 1.0        # s, a plan without a stop reading is held this long
   crawl_v: float = 1.0       # m/s, below this speed the target is held without a reading until the car has stopped (the plan has no stop point ahead any more)
-  # the end of the target (only with the switch steady_stop, off by default)
+  # the end of the target (only with the switch steady_stop, on by default)
   end_a: float = 1.0         # m/s^2, the request that is left at v_end (the car then brakes about 0.8, the level that its own hold keeps after the stop flag)
   end_k: float = 0.7         # 1/s, ... and this much more per m/s above it
   # the end

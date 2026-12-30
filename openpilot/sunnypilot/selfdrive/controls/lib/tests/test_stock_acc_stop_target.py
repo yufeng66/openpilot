@@ -883,7 +883,7 @@ def replay(m, frames):
 
 
 class TestSteadyStop(unittest.TestCase):
-  """the switch steady_stop (off by default): with less than d_min left the request is let go along a line over the speed"""
+  """the switch steady_stop (on by default in the planner, off in the bare constructor): the last d_min are braked along a line over the speed"""
   # sha256 of what the module of commit 7580c56b3b (before the switch existed) gives on approaches(), numbers with 9 decimals
   BEFORE = '1239476bd7ee09e289d5570c23e9ee87518ef126240954dc09f1b7d960d0e3bf'
   P = DEFAULT

@@ -881,7 +881,7 @@ class TestPlannerModes(unittest.TestCase):
 
 class TestTuneSwitches(unittest.TestCase):
   """the live tune in the planner: eight switches, and nothing else of it changes the planner"""
-  DEFAULTS = {'urgent': True, 'urgent_release': True, 'stop_target': True, 'early_brake': True, 'steady_stop': False, 'curve_drop': True,
+  DEFAULTS = {'urgent': True, 'urgent_release': True, 'stop_target': True, 'early_brake': True, 'steady_stop': True, 'curve_drop': True,
               'curve_speed': True, 'glide': True}
 
   @staticmethod

@@ -107,17 +107,17 @@ class TestWiring(unittest.TestCase):
       p = planner(3)
     self.assertEqual((p.stop_rule.stop_target, p.stop_rule.early_brake), (True, True))
 
-  def test_steady_stop_is_off_until_the_tune_switches_it_on(self):
-    for tune, on in ((None, False), ('{"steady_stop": true}', True), ('{"steady_stop": false}', False), ('{"steady_stop": 1}', False),
-                     ('{"steady_stop": "true"}', False), ('not json', False)):
+  def test_steady_stop_is_on_until_the_tune_switches_it_off(self):
+    for tune, on in ((None, True), ('{}', True), ('{"steady_stop": true}', True), ('{"steady_stop": false}', False), ('{"steady_stop": 0}', True),
+                     ('{"steady_stop": "off"}', True), ('not json', True)):
       p = make(3, tune)
       self.assertEqual((p.stop_rule.steady_stop, p.stop_rule.stop_target, p.stop_rule.early_brake), (on, True, True), tune)
     with mock.patch.object(lp, 'Params', side_effect=RuntimeError("no params")):
-      self.assertFalse(planner(3).stop_rule.steady_stop)
+      self.assertTrue(planner(3).stop_rule.steady_stop)
 
   def test_steady_stop_through_the_planner(self):
     # the same frames through both planners (the car of the planner without it): never lighter, one stop flag, and the crawl gets a firmer request
-    off, on = Drive(a_e2e=-0.2), make(3, '{"steady_stop": true}')
+    off, on = Drive(tune='{"steady_stop": false}', a_e2e=-0.2), make(3)
     on.v_desired_filter.x = 12.0
     firmer = 0
     for i in range(400):
