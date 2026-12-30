@@ -1,7 +1,7 @@
 """
 Set speed at an engagement with the cruise buttons like the car's own cruise (HyundaiFlagsSP.STOCK_CRUISE_BUTTONS), the card's side:
-R2 pause/resume resumes the stored speed (the current speed when none is stored), R4 main and "-" set the current speed with a 20 mph
-minimum (the speedometer speed while the stock-like cruise runs), R5 the engage button chooses the speed even when carControl arrives
+R2 pause/resume resumes the stored speed (the current speed when none is stored), R4 main, "+" and "-" set the current speed with a
+20 mph minimum (the speedometer speed while the stock-like cruise runs), R5 the engage button chooses the speed even when carControl arrives
 one or two steps after the button. Without the flag: today's values.
 R6 with the stock-like cruise: the cluster's own speed of the button's edge step (CLU11 Vanz + VanzDecimal, the car interface's
 stock_acc_chassis[2]), rounded half up, at least 20 mph (the car's rule, 85 of 85 logged engagements).
@@ -67,8 +67,8 @@ class Card:
 
 
 class TestStockButtonsSetSpeed(OpenpilotTestCase):
-  def test_r4_main_and_minus_set_current_speed_min_20_mph(self):
-    for btn in ((MAIN, PRESS), (DECEL, RELEASE)):
+  def test_r4_main_plus_and_minus_set_current_speed_min_20_mph(self):
+    for btn in ((MAIN, PRESS), (ACCEL, RELEASE), (DECEL, RELEASE)):
       for v, want in ((2, 20), (16, 20), (20, 20), (37.4, 37), (55.6, 56), (71, 71)):
         with self.subTest(btn=btn, v=v):
           c = Card()
@@ -110,24 +110,35 @@ class TestStockButtonsSetSpeed(OpenpilotTestCase):
     c.engage((CANCEL, RELEASE), v=45 * MPH)
     assert c.mph == 45
 
-  def test_r3_plus_resumes_stored_speed(self):
-    c = Card()
-    c.step(available=True)
-    c.engage((DECEL, RELEASE), v=75 * MPH)
-    c.pause()
-    c.engage((ACCEL, RELEASE), v=30 * MPH)
-    assert c.mph == 75
+  def test_r3_plus_sets_current_speed_only_pause_resume_resumes(self):
+    # the car's own cruise (tester report + owner's manual, 12-30): set 45, brake, now at 70: "+" and "-" set 70, pause/resume 45
+    for flag, btn, vanz, want in ((True, ACCEL, 70.3, 70), (True, DECEL, 70.3, 70), (True, CANCEL, 70.3, 45),
+                                  (True, ACCEL, 12., 20),  # the car's minimum
+                                  (False, ACCEL, 70.3, 45)):  # without the flag "+" resumes, as upstream
+      for lag in (1, 2, 3) if flag else (1,):
+        with self.subTest(flag=flag, btn=btn, vanz=vanz, lag=lag):
+          c = Card(flag=flag, stock_like=True)
+          c.step(available=True, v=45 * MPH, vanz=45.)
+          c.engage((DECEL, RELEASE), v=45 * MPH, vanz=45.)
+          assert c.mph == 45
+          c.pause(v=45 * MPH, vanz=45.)
+          for _ in range(40):
+            c.step(v=vanz * MPH, vanz=vanz)
+          c.step((btn, PRESS), v=vanz * MPH, vanz=vanz)
+          c.engage((btn, RELEASE), lag=lag, v=vanz * MPH, vanz=vanz)
+          assert c.mph == want, c.mph
 
   def test_r5_late_carcontrol(self):
-    # the 3/76 race (000001e7--14: stored 75 -> 25): carControl one or two steps late, the previous carState lacks the release
-    for flag, want in ((True, 75), (False, 25)):
+    # the 3/76 race (000001e7--14: stored 75 -> 25): carControl one or two steps late, the previous carState lacks the release.
+    # Pause/resume with the flag; "+" without it (it resumes there, and the late step loses it)
+    for flag, btn, want in ((True, CANCEL, 75), (False, ACCEL, 25)):
       for lag in (2, 3):
         with self.subTest(flag=flag, lag=lag):
           c = Card(flag=flag)
           c.step(available=True)
           c.engage((DECEL, RELEASE), v=75 * MPH)
           c.pause()
-          c.engage((ACCEL, RELEASE), lag=lag, v=20 * MPH)
+          c.engage((btn, RELEASE), lag=lag, v=20 * MPH)
           assert c.mph == want, c.mph
 
   def test_r5_intent_expires_after_0_3_s(self):
@@ -135,7 +146,7 @@ class TestStockButtonsSetSpeed(OpenpilotTestCase):
     c.step(available=True)
     c.engage((DECEL, RELEASE), v=75 * MPH)
     c.pause()
-    c.engage((ACCEL, RELEASE), lag=32, v=30 * MPH)  # an engagement 0.32 s after the button: not from it, today's logic
+    c.engage((CANCEL, RELEASE), lag=32, v=30 * MPH)  # an engagement 0.32 s after the button: not from it, today's logic
     assert c.h.v_cruise_kph == round(30 * MPH * CV.MS_TO_KPH)
 
   def test_r5_intent_used_once(self):
@@ -181,7 +192,7 @@ class TestStockButtonsClusterEdgeSpeed(OpenpilotTestCase):
     return c
 
   def test_edge_step_value_not_a_later_one(self):
-    for btn in ((MAIN, PRESS), (DECEL, RELEASE)):
+    for btn in ((MAIN, PRESS), (ACCEL, RELEASE), (DECEL, RELEASE)):
       for lag in (1, 2, 3):
         with self.subTest(btn=btn, lag=lag):
           c = self.engage(btn, 45.5, vanz_after=52.25, lag=lag)
@@ -220,7 +231,7 @@ class TestStockButtonsClusterEdgeSpeed(OpenpilotTestCase):
     assert c.mph == 45  # resume: the stored speed
     c.pause(vanz=60.)
     c.engage((ACCEL, RELEASE), vanz=60.)
-    assert c.mph == 45
+    assert c.mph == 60  # "+": the current speed
 
   def test_edge_value_expires_with_its_intent(self):
     c = self.engage((DECEL, RELEASE), 45.5, lag=32, v=30 * MPH)  # the engagement 0.32 s after the button: today's logic
