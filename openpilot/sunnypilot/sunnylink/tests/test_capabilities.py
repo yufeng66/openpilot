@@ -12,7 +12,10 @@ the same commit so the bump shows up in code review.
 """
 from __future__ import annotations
 
-
+from opendbc.car.structs import car
+from opendbc.car.values import PLATFORMS
+from openpilot.common.parameterized import parameterized
+from openpilot.common.params import Params
 from openpilot.sunnypilot.sunnylink.capabilities import (
   CAPABILITY_DEFAULTS,
   CAPABILITY_FIELDS,
@@ -81,6 +84,25 @@ class TestOpaquePerBrandFlags(OpenpilotTestCase):
 
   def test_toyota_enhanced_bsm_available_default_false(self, caps):
     assert caps["toyota_enhanced_bsm_available"] is False
+
+  def test_hyundai_can_canfd_blended_default_false(self, caps):
+    assert caps["hyundai_can_canfd_blended"] is False
+
+  @parameterized.expand([
+    ("hyundai", "HYUNDAI_PALISADE_2023", True),
+    ("hyundai", "HYUNDAI_IONIQ_5", False),
+    ("toyota", "TOYOTA_RAV4", False),
+  ], names=["brand", "platform", "blended"])
+  def test_hyundai_can_canfd_blended(self, brand, platform, blended):
+    # from the manual car selection, and from the fingerprint without one
+    params = Params()
+    params.put("CarPlatformBundle", {"brand": brand, "platform": platform}, block=True)
+    assert generate_capabilities(params)["hyundai_can_canfd_blended"] is blended
+
+    params.remove("CarPlatformBundle")
+    CP = car.CarParams.new_message(brand=brand, carFingerprint=platform, flags=int(PLATFORMS[platform].config.flags))
+    params.put("CarParamsPersistent", CP.to_bytes(), block=True)
+    assert generate_capabilities(params)["hyundai_can_canfd_blended"] is blended
 
   def test_toyota_tss2_field_present(self):
     assert "toyota_tss2" in CAPABILITY_FIELDS

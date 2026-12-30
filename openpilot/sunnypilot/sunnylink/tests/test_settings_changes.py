@@ -246,6 +246,48 @@ class TestSpeedDepTorqueItems(OpenpilotTestCase):
     assert [o["label"] for o in item["options"]][1::5] == ["-0.005", "-0.030", "-0.055", "-0.080"]
 
 
+class TestForkFeatureItems(OpenpilotTestCase):
+  """The other settings of the on-device Fork Features panel, with the gates of that panel."""
+
+  @parameterized.expand([
+    ("cruise", "fork_features_cruise", ["HyundaiStockLikeAcc", "RadarTracks", "StockCruiseButtonTiming", "StockCruiseButtons"]),
+    ("visuals", "fork_features_visuals", ["DrawRadarTracks", "RoundGauges"]),
+  ], names=["panel_id", "section_id", "keys"])
+  def test_items_in_section(self, schema, panel_id, section_id, keys):
+    section = _find_section(schema, panel_id, section_id)
+    assert section is not None, f"{panel_id}.{section_id} section missing"
+    assert section.get("title") == "Fork Features"
+    assert [item["key"] for item in section.get("items", [])] == keys
+
+  def test_cruise_controller_modes(self, schema):
+    """The param has no mode 2: the values must be 0, 1 and 3, as in the device panels."""
+    item = _find_item(schema, "HyundaiStockLikeAcc")
+    assert item is not None, "HyundaiStockLikeAcc not found"
+    assert [(o["value"], o["label"]) for o in item["options"]] == [(0, "sunnypilot"), (1, "Stock Copy"), (3, "Stock+Model")]
+
+  def test_cruise_controller_gates(self, schema):
+    """It selects how the car is driven: offroad only, with openpilot longitudinal and the full radar, on a blended Hyundai."""
+    item = _find_item(schema, "HyundaiStockLikeAcc")
+    assert item is not None, "HyundaiStockLikeAcc not found"
+    assert item["enablement"] == [
+      {"type": "offroad_only"},
+      {"type": "capability", "field": "has_longitudinal_control", "equals": True},
+      {"type": "param", "key": "RadarTracks", "equals": 2},
+    ]
+    assert item["visibility"] == [
+      {"type": "capability", "field": "brand", "equals": "hyundai"},
+      {"type": "capability", "field": "hyundai_alpha_long_available", "equals": True},
+      {"type": "capability", "field": "hyundai_can_canfd_blended", "equals": True},
+    ]
+
+  def test_other_gates(self, schema):
+    """StockCruiseButtons is read at the drive start; the round gauges exist only on the big screen."""
+    buttons, gauges = _find_item(schema, "StockCruiseButtons"), _find_item(schema, "RoundGauges")
+    assert buttons is not None and gauges is not None
+    assert "offroad_only" in _flatten_rule_types(buttons.get("enablement"))
+    assert _references_capability_field(gauges.get("visibility"), "device_type")
+
+
 class TestNotEngagedReplacement(OpenpilotTestCase):
   @parameterized.expand([
     "AlphaLongitudinalEnabled",

@@ -121,3 +121,20 @@ sections:
     widget: toggle
     title: Tesla Rainbow Mode
     description: Display a rainbow effect on the path the model wants to take. It does not affect driving in any way.
+- id: fork_features_visuals
+  title: Fork Features
+  description: ''
+  items:
+  - key: DrawRadarTracks
+    widget: toggle
+    title: Draw Radar Tracks
+    description: Show radar tracks on the driving screen. Disabling this does not disable radar processing.
+  - key: RoundGauges
+    widget: toggle
+    title: Round Gauges
+    description: Show the speed as a round gauge on the driving screen, with the set speed and the speed limit sign inside.
+      It replaces the speed number, the MAX box and the speed limit sign at the top. Cars that report the engine speed get
+      a second round gauge for it, with the steering angle inside. On some cars it appears from the next drive when you switch
+      this on while driving.
+    visibility:
+    - $ref: '#/macros/hide_on_mici'

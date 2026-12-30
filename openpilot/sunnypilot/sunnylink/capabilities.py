@@ -8,7 +8,7 @@ import json
 
 from openpilot.cereal import custom, messaging
 from opendbc.car.structs import car
-from opendbc.car.hyundai.values import CAR as HYUNDAI_CAR, UNSUPPORTED_LONGITUDINAL_CAR
+from opendbc.car.hyundai.values import CAR as HYUNDAI_CAR, UNSUPPORTED_LONGITUDINAL_CAR, HyundaiFlags
 from opendbc.car.subaru.values import CAR as SUBARU_CAR, SubaruFlags
 from opendbc.car.toyota.values import CAR as TOYOTA_CAR, ToyotaFlags
 from opendbc.sunnypilot.car.interfaces import has_bsm
@@ -44,6 +44,7 @@ CAPABILITY_FIELDS = (
   "device_type",
   "subaru_has_sng",
   "hyundai_alpha_long_available",
+  "hyundai_can_canfd_blended",
   "toyota_enhanced_bsm_available",
   "toyota_tss2",
   "custom_model_active",
@@ -69,6 +70,7 @@ CAPABILITY_LABELS: dict[str, str] = {
   "device_type": "Device type",
   "subaru_has_sng": "Subaru Stop-and-Go available",
   "hyundai_alpha_long_available": "Hyundai Alpha Longitudinal available",
+  "hyundai_can_canfd_blended": "Hyundai CAN/CAN-FD blended platform",
   "toyota_enhanced_bsm_available": "Toyota Enhanced BSM available",
   "toyota_tss2": "Toyota TSS2 platform",
   "custom_model_active": "Non-Default model selected",
@@ -90,6 +92,7 @@ CAR_CAPABILITY_FIELDS = (
   "has_stop_and_go",
   "subaru_has_sng",
   "hyundai_alpha_long_available",
+  "hyundai_can_canfd_blended",
   "toyota_tss2",
   "toyota_enhanced_bsm_available",
 )
@@ -121,10 +124,12 @@ def _resolve_brand_capabilities(caps: dict, bundle_platform: str, CP) -> None:
       try:
         unsupported = set().union(*UNSUPPORTED_LONGITUDINAL_CAR.values())
         caps["hyundai_alpha_long_available"] = HYUNDAI_CAR[bundle_platform] not in unsupported
+        caps["hyundai_can_canfd_blended"] = bool(HYUNDAI_CAR[bundle_platform].config.flags & HyundaiFlags.CAN_CANFD_BLENDED)
       except KeyError:
         cloudlog.exception(f"capabilities: unknown hyundai platform {bundle_platform!r}")
     elif CP is not None:
       caps["hyundai_alpha_long_available"] = bool(CP.alphaLongitudinalAvailable)
+      caps["hyundai_can_canfd_blended"] = bool(CP.flags & HyundaiFlags.CAN_CANFD_BLENDED)
 
   elif brand == "subaru":
     if bundle_platform:
