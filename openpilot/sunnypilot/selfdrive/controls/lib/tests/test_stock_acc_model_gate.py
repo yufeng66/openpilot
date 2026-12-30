@@ -591,5 +591,95 @@ class TestCurveDrop(unittest.TestCase):
     self.assertAlmostEqual(G.pred_lat_accel(md, 0.0), 1.0, places=5)  # the point at 7 s is past the look-ahead
 
 
+class TestCopyGo(unittest.TestCase):
+  """the go latch: the car controller starts the car behind a car that moves off (watch_car), and the gate lets go of the model's stop"""
+
+  def gate(self, **kw):
+    """a gate that holds the model's stop at standstill, LongControl stopping and no start sent"""
+    g = StockAccModelGate(**{"copy_go": True, **kw})
+    self.assertTrue(all(self.frames(g, 20, a_sent=0.0)))
+    return g
+
+  def frames(self, g, n, a_sent=0.2, stopping=True, gas=False, lead=True, lead_d=8.0, v=0.0, plan=None, stop=True, a_model=-0.03, curve=0.0):
+    out = []
+    for _ in range(n):
+      g.watch_car(stopping, a_sent, gas, lead, lead_d)
+      out.append(g.update(v, plan or stop_plan(v), stop, curve, a_model, 0.0))
+    return out
+
+  def test_the_constants_are_the_car_sides(self):
+    from opendbc.sunnypilot.car.hyundai.stock_acc import law
+    self.assertEqual((G.GO_SENT_A, G.GO_MAX_D), (law.RESTART_A, law.GO_MAX_D))
+
+  def test_it_lets_go_at_once(self):
+    g = self.gate()
+    self.assertFalse(any(self.frames(g, 10)))
+    self.assertFalse(any(self.frames(g, 90, a_sent=0.6, stopping=False, v=0.8)))  # shouldStop and the stop plan do not count
+    self.assertTrue(all(self.frames(self.gate(copy_go=False), 50)))  # the switch off
+
+  def test_the_latch_ends(self):
+    kw = {'a_sent': 0.6, 'stopping': False, 'v': 0.8, 'a_model': -0.1}
+    n = round(G.GO_LATCH_S / G.DT)
+    g = self.gate()
+    out = self.frames(g, 1) + self.frames(g, n + 1, **kw)
+    self.assertEqual(out.index(True), n)  # after GO_LATCH_S the model's shouldStop counts at once
+    for name, end in (("speed", {'v': 2.1}), ("gas", {'gas': True}), ("lead", {'lead': False})):
+      g = self.gate()
+      self.frames(g, 1)
+      self.assertFalse(any(self.frames(g, 5, **kw)))
+      out = self.frames(g, 20, **{**kw, **end})
+      self.assertEqual(out.index(True), round(G.GO_LEAD_LOST_S / G.DT) - 1 if name == "lead" else 0, name)
+    g = self.gate()
+    self.frames(g, 1)
+    self.assertFalse(any(self.frames(g, 9, **{**kw, "lead": False}) + self.frames(g, 1, **kw) + self.frames(g, 9, **{**kw, "lead": False})))  # a short gap
+    g.reset()
+    self.assertTrue(self.frames(g, 1, **kw)[0])
+
+  def test_a_clear_brake_of_the_model_stops_the_car_and_keeps_it(self):
+    g = self.gate()
+    self.frames(g, 1)
+    kw = {'a_sent': 0.6, 'stopping': False, 'v': 1.0, 'stop': False}
+    self.assertFalse(any(self.frames(g, 20, a_model=-0.29, **kw)))
+    self.assertEqual(self.frames(g, 6, a_model=-0.6, **kw).index(True), g.open_n - 1)
+    self.assertEqual(g.trigger, "plan stop")
+    # the request gets lighter near the halt: the stop is held by the normal rules
+    self.assertTrue(all(self.frames(g, 100, a_model=-0.1, a_sent=-0.1, stopping=False, v=0.4)))
+    self.assertTrue(all(self.frames(g, 100, a_model=-0.03, a_sent=0.0, v=0.0)))
+    # shouldStop with a clear brake: at once
+    g = self.gate()
+    self.frames(g, 1)
+    self.assertFalse(self.frames(g, 1, a_model=-0.29, v=0.2)[0])
+    self.assertTrue(self.frames(g, 1, a_model=-0.3, v=0.2)[0])
+
+  def test_no_latch(self):
+    sent = float(np.float32(0.05))  # carOutput has 32-bit floats: this is a little above 0.05
+    for name, kw in (("model brakes", {"a_model": -0.3}), ("gas", {"gas": True}), ("no lead", {"lead": False}), ("far lead", {"lead_d": 20.0}),
+                     ("lead without a distance", {"lead_d": math.nan}), ("not stopping", {"stopping": False}), ("not above", {"a_sent": sent}),
+                     ("not known", {"a_sent": math.nan})):
+      self.assertTrue(all(self.frames(self.gate(), 50, **kw)), name)
+    g = StockAccModelGate(copy_go=True)  # the request of a start still falls when LongControl begins to stop: no start of the car side
+    self.assertTrue(all(self.frames(g, 50, a_sent=0.3)))
+    self.assertEqual(self.frames(g, 1, a_sent=0.0) + self.frames(g, 1, a_sent=0.3), [True, False])
+
+  def test_deep_and_curve_do_not_know_the_latch(self):
+    for kw, trigger in (({'plan': stop_plan(1.9)[:10] + [-0.5] * 23, 'v': 1.9}, "deep"), ({'plan': flat_plan(1.5), 'v': 1.5, 'curve': -0.2}, "curve")):
+      g = self.gate()
+      self.frames(g, 1)
+      out = self.frames(g, 10, a_sent=0.6, stopping=False, stop=False, a_model=-0.1, **kw)
+      self.assertEqual((out.index(True), g.trigger), (g.open_n - 1, trigger))
+    g = StockAccModelGate(copy_go=True)  # a curve keeps the gate open: the go does not close it
+    self.frames(g, 20, a_sent=0.0, curve=-0.2)
+    self.assertTrue(all(self.frames(g, 20, curve=-0.2)))
+
+  def test_without_a_start_nothing_changes(self):
+    rng = np.random.default_rng(3)
+    a, b = StockAccModelGate(copy_go=True), StockAccModelGate()
+    for _ in range(5000):
+      v, stop, a_model = float(rng.choice((0.0, 0.4, 0.8, 3.0))), bool(rng.random() < 0.3), float(rng.uniform(-0.8, 0.3))
+      plan = stop_plan(v) if rng.random() < 0.6 else flat_plan(v)
+      a.watch_car(bool(rng.random() < 0.5), float(rng.uniform(-1.0, 0.05)), False, True, 6.0)
+      self.assertEqual(a.update(v, plan, stop, 0.0, a_model, 0.0), b.update(v, plan, stop, 0.0, a_model, 0.0))
+
+
 if __name__ == "__main__":
   unittest.main()

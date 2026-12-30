@@ -1185,5 +1185,74 @@ class TestCurveSpeedRule(unittest.TestCase):
     self.assertFalse(sm.all_checks())
 
 
+class TestCopyGo(unittest.TestCase):
+  """copy_go: the planner sees the start of the car controller in carOutput, and LongControl leaves its stopping state"""
+
+  def setUp(self):
+    from openpilot.selfdrive.controls.lib.longcontrol import LongControl
+    from openpilot.common.realtime import DT_CTRL
+    self.per_frame = round(0.05 / DT_CTRL)
+    self.p, self.loc = self.make('{"copy_go": true}'), LongControl(self.CP, structs.CarParamsSP())
+    for _ in range(100):
+      self.frame(0.0)
+    self.assertEqual(self.loc.long_control_state, lp.LongCtrlState.stopping)
+    self.assertAlmostEqual(self.accel, self.CP.stopAccel, places=2)
+
+  def make(self, tune):
+    CP = structs.CarParams.new_message(brand='hyundai', openpilotLongitudinalControl=True)
+    CP.stopAccel = -2.0
+    CP.longitudinalTuning.kiBP, CP.longitudinalTuning.kiV = [0.0], [0.0]
+    self.CP = CP.as_reader()
+    CP_SP = structs.CarParamsSP()
+    CP_SP.flags |= HyundaiFlagsSP.STOCK_LIKE_ACC.value | HyundaiFlagsSP.STOCK_LIKE_ACC_MODEL.value
+    with mock.patch.object(lp, 'LongitudinalMpc', FakeMpc), mock.patch.object(lp, 'Params') as P:
+      P.return_value.get.return_value = tune
+      P.return_value.get_bool.return_value = False
+      return lp.LongitudinalPlanner(self.CP, CP_SP)
+
+  def frame(self, a_sent, fresh=True, a_model=-0.03, lead=6.0, gas=False, **kw):
+    """one planner frame and the LongControl steps after it -> LongControl still stops the car"""
+    lead = {'present': lead is not None, 'dRel': lead or 0.0, 'vLead': 0.6}
+    sm = make_sm(**{**{'v_ego': 0.0, 'a_e2e': a_model, 'should_stop_e2e': True, 'lead': lead}, **kw})
+    sm['controlsState'].longControlState = self.loc.long_control_state
+    sm['carState'].gasPressed = gas
+    sm['carOutput'].actuatorsOutput.accel = a_sent
+    sm.alive = {'carOutput': fresh}
+    sm.valid['carOutput'] = True
+    self.p.update(sm)
+    for _ in range(self.per_frame):
+      self.accel = float(self.loc.update(True, sm['carState'], float(self.p.output_a_target), self.p.output_should_stop, (-3.5, 2.0)))
+    return self.loc.long_control_state == lp.LongCtrlState.stopping
+
+  def test_long_control_leaves_stopping_two_frames_after_the_start(self):
+    self.assertEqual([self.frame(0.06) for _ in range(5)], [True, False, False, False, False])  # (the first one: stop_hold.py)
+    self.assertGreater(self.accel, 1.0)  # the cruise law's request: the car controller's own request is the lower one
+    self.assertEqual([self.frame(0.5, v_ego=0.2) for _ in range(50)], [False] * 50)
+
+  def test_a_clear_brake_of_the_model_stops_the_car(self):
+    for _ in range(10):
+      self.frame(0.3)
+    self.assertTrue(self.frame(0.5, v_ego=0.2, a_model=-0.6))
+    self.assertTrue(all(self.frame(0.0, v_ego=0.1, a_model=-0.1) for _ in range(100)))
+
+  def test_the_planner_does_not_follow(self):
+    for kw in ({'fresh': False}, {'a_model': -0.6}, {'lead': None}, {'lead': 25.0}, {'gas': True}, {'force_decel': True}):
+      self.setUp()
+      self.assertTrue(all(self.frame(0.3, **kw) for _ in range(60)), kw)
+
+  def test_the_switch_off_never_reads_car_output(self):
+    self.p = self.make(None)
+    for _ in range(20):
+      self.frame(0.0)
+    with mock.patch.object(lp.LongitudinalPlanner, '_watch_car_go') as w:
+      self.assertTrue(all(self.frame(0.3) for _ in range(60)))
+    w.assert_not_called()
+
+  def test_forced_deceleration_during_the_latch(self):
+    for _ in range(10):
+      self.frame(0.3)
+    self.assertTrue([self.frame(0.3, force_decel=True, v_ego=0.2) for _ in range(40)][-1])
+
+
 if __name__ == "__main__":
   unittest.main()

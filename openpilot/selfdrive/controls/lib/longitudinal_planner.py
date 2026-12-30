@@ -65,7 +65,9 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     self.glide: StockAccGlide | None = None
     if self.stock_like_acc_model:
       switches = self._tune_switches()
-      self.model_gate = StockAccModelGate(dt, curve_drop=switches.curve_drop)
+      self.model_gate = StockAccModelGate(dt, curve_drop=switches.curve_drop, copy_go=switches.copy_go)
+      if switches.copy_go:
+        cloudlog.warning("stock-like cruise: copy_go on")
       if switches.urgent:
         self.urgent_rule = StockAccUrgency()
         if switches.urgent_release:  # the hold and the slow rise after urgent braking
@@ -114,6 +116,13 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     except Exception:  # not readable: the rule stays on with its one fixed limit (it must not go off for this)
       cloudlog.exception("stock-like cruise: curve speed, neural network lateral control unreadable, fixed limit")
       return False
+
+  def _watch_car_go(self, sm) -> None:
+    """copy_go: shows the model gate the request that the car controller sent (carOutput), so that it sees when the copy of the car's cruise starts the car"""
+    fresh = sm.alive['carOutput'] and sm.valid['carOutput']
+    lead = sm['radarState'].leadOne
+    self.model_gate.watch_car(sm['controlsState'].longControlState == LongCtrlState.stopping, sm['carOutput'].actuatorsOutput.accel if fresh else math.nan,
+                              bool(sm['carControl'].cruiseControl.override or sm['carState'].gasPressed), lead.present, lead.dRel)
 
   def _update_steer_table(self, sm) -> None:
     """hands the learned lateral acceleration factor by speed to the curve speed rule, built as the steering controller builds its table
@@ -221,6 +230,8 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
       # acceleration that the model's path predicts (CurveSpeed's formula, its own copy: it works also when Smart Cruise Control Vision
       # replaces CurveSpeed and the curve offset is always 0)
       pred_lat = pred_lat_accel(sm['modelV2'], sm['vehicleParameters'].roll)
+      if self.model_gate.copy_go:
+        self._watch_car_go(sm)
       model_gate_on = not reset_state and self.model_gate.update(v_ego, sm['modelV2'].velocity.x, output_should_stop_e2e, curve_offset,
                                                                   output_a_target_e2e, sm['carState'].aEgo, pred_lat)
       # gentle onset: when the gate opens the model's request starts at this planner's own request and falls to the model's at a limited

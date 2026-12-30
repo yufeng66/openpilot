@@ -38,6 +38,14 @@ the other triggers as the closed gate does; at the frame where they would open i
 applies to the ramp that runs: a stop trigger ends it, a deep plan or a curve caps it at the start that a fresh ramp would have. So braking is
 never later or weaker than without the curve drop.
 
+The copy decides the go (live tune key "copy_go", off by default; a test version, user decision of 12-30). The car controller may start the car behind a
+car that moves off while this gate still holds the stop (opendbc, law.py CopyGo). watch_car() sees that start: LongControl is stopping, the request that
+was sent was at most GO_SENT_A in this stop and is above it now, without the accelerator, and the planner has a lead nearer than GO_MAX_D too. The gate
+then lets go of the stop at once and a go latch runs. During the latch the stop triggers (shouldStop, a stop plan) count only while the model's own
+request is at or below GO_VETO_A: its hesitation does not stop the car, its clear brake does. The latch ends above GO_END_V, after GO_LATCH_S, on the
+accelerator, on a reset, when the planner's lead is gone for GO_LEAD_LOST_S, and when a clear brake of the model holds the gate open: from then on
+the stop is held by the normal rules, also when the request gets lighter near the halt. The triggers deep, curve and curve drop do not know the latch.
+
 Known behaviour: GO_A (+0.1 m/s^2, the gate lets go of a stop) is above the tuned law's own restart request (RESTART_A 0.05). While the gate is
 open at standstill the request is therefore 0.05 to 0.1, so a gentle creep that the model asks for is possible.
 
@@ -74,6 +82,12 @@ CURVE_DROP_FRAC = 0.08     # ... and this fraction of the car's speed ...
 CURVE_DROP_LAT = 2.2       # m/s^2, ... while the model's path ahead predicts at least this lateral acceleration
 CURVE_DROP_KEEP = 0.75     # the curve drop keeps while the drop exceeds this share of its opening margin ...
 CURVE_DROP_LAT_KEEP = 0.3  # m/s^2, ... and the predicted lateral acceleration is at most this much below its opening level
+GO_SENT_A = 0.05           # m/s^2, copy_go: a sent request above this is a start (law.py RESTART_A; a test checks that they agree)
+GO_MAX_D = 20.0            # m, ... only with a lead nearer than this (law.py GO_MAX_D)
+GO_END_V = 2.0             # m/s, the go latch ends above this speed ...
+GO_LATCH_S = 6.0           # s, ... or after this time ...
+GO_LEAD_LOST_S = 0.5       # s, ... or when there is no lead for this long
+GO_VETO_A = -0.3           # m/s^2, during the latch the stop triggers count only while the model's own request is at or below this
 LOOKAHEAD_S = 6.0          # s, CurveSpeed's LOOKAHEAD_TIME (curve_speed.py; a test checks that they agree)
 
 
@@ -89,9 +103,10 @@ def pred_lat_accel(model, roll: float) -> float:
 
 
 class StockAccModelGate:
-  def __init__(self, dt: float = DT, curve_drop: bool = True):
+  def __init__(self, dt: float = DT, curve_drop: bool = True, copy_go: bool = False):
     self.open_n = max(1, round(OPEN_S / dt))
     self.curve_drop = curve_drop
+    self.copy_go = copy_go
     self.dt = dt
     self.hold_n = round(HOLD_S / dt)
     self.stop_hold_n = round(STOP_HOLD_S / dt)
@@ -112,6 +127,42 @@ class StockAccModelGate:
     self._on_frames = 0
     self._onset = None
     self._onset_done = False
+    self._held = False       # copy_go: in this stopping state of LongControl the car was sent no start yet
+    self._car_goes = False   # ... and now it is
+    self._go_left = 0        # frames left of the go latch
+    self._lead = False
+    self._no_lead = 0
+
+  def watch_car(self, stopping: bool, a_sent: float, gas: bool, lead_present: bool, lead_d: float) -> None:
+    """copy_go, every frame before update(). stopping: LongControl's state; a_sent: the request that the car controller sent (nan = not known); gas: the
+    driver's accelerator; lead_*: the planner's lead"""
+    a_sent = round(float(a_sent), 3)  # (carOutput has 32-bit floats: a sent 0.05 reads as 0.0500000007)
+    self._held = stopping and (self._held or a_sent <= GO_SENT_A)  # (a request that is still falling when a stop begins is no start)
+    self._car_goes = self._held and a_sent > GO_SENT_A and not gas and lead_present and lead_d < GO_MAX_D
+    self._lead = bool(lead_present)
+    if gas:
+      self._end_go("accelerator", math.nan)
+
+  def _end_go(self, why: str, v: float) -> None:
+    if self._go_left:
+      cloudlog.info({"event": "stock-like cruise go latch", "on": False, "why": why, "v_ego": round(v, 2) if math.isfinite(v) else None,
+                     "seconds_on": round((round(GO_LATCH_S / self.dt) - self._go_left) * self.dt, 2)})
+    self._go_left = 0
+
+  def _go(self, v: float, a_model: float) -> bool:
+    """the go latch, once per update(): True = it runs and the model does not brake clearly (the stop triggers do not count)"""
+    if self._go_left:
+      self._go_left -= 1
+      self._no_lead = 0 if self._lead else self._no_lead + 1
+      if v > GO_END_V or not self._go_left or self._no_lead * self.dt >= GO_LEAD_LOST_S:
+        self._go_left += 1  # (for the time in the log)
+        self._end_go("speed" if v > GO_END_V else "no lead" if self._no_lead else "time", v)
+    elif self._car_goes and a_model > GO_VETO_A:
+      self._go_left = round(GO_LATCH_S / self.dt)
+      self._no_lead = 0
+      self._since_keep = self._hold_now = 0  # the gate lets go in this frame, if only a stop keeps it open
+      cloudlog.info({"event": "stock-like cruise go latch", "on": True, "v_ego": round(v, 2), "a_model": round(float(a_model), 2)})
+    return self._go_left > 0 and a_model > GO_VETO_A
 
   @staticmethod
   def plan_min(plan_v) -> float:
@@ -136,6 +187,8 @@ class StockAccModelGate:
     # brakes: that is not a go. It counts as one only when the car no longer brakes (a_ego >= GO_A_EGO_MIN)
     go = a_model > GO_A and not (v < STOP_KEEP_V and a_ego < GO_A_EGO_MIN)
     plan_stop = math.isfinite(low) and low < STOP_KEEP_V and not go
+    if self.copy_go and self._go(v, a_model):
+      stop = plan_stop = False
 
     stop_open = plan_stop and v >= STOP_OPEN_V and a_model < STOP_OPEN_A
     # curve drop: a smaller drop than deep together with a curve that the model's path predicts (pred_lat, see pred_lat_accel)
@@ -187,6 +240,8 @@ class StockAccModelGate:
           self._onset = None
           self._onset_done = False
           self._edge(v, low, curve_offset, pred_lat)
+    if self._go_left and self.on and (stop or plan_stop):
+      self._end_go("the model brakes", v)
     return self.on
 
   def onset(self, a_model: float, a_start: float) -> float:
