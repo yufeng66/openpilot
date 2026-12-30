@@ -28,6 +28,23 @@ on the new minimum):
      the target is given up, RELEASE starts from a deeper request, so the module is back in IDLE, and ready for a next stop, up to about half a
      second later. The planner's final request can differ in rare cases, because its forced deceleration and the curve speed rule see the deeper
      request: review of 2026-12-27, findings marked LOW.)
+     The car's own stopping profile (switch "unit_profile", OFF by default; it replaces the steady end). The car's own cruise unit brakes hard
+     first and then eases off: about PROF_A + PROF_K x v (34 measured stops, 12-30). With the switch on:
+       - The request is the constant deceleration to the target times a factor >= 1 that gives this shape and still ends at the target (_front).
+         The early braking (step 1) gets the same factor, below its own limit.
+       - Once less than D_MIN is left (down to END_ROOM past the target) the request is the profile itself, never deeper than the frame before, or
+         firmer where more than END_ROOM of the margin M would be used. Farther past the target (a stop point that came late) it is as without
+         the switch.
+       - The stop is reported already from FLAG_V on, when less than FLAG_D is left and the request (the network's too) has been no deeper than
+         FLAG_A for FLAG_S, as the unit sets its own stop flag. The car keeps its brake from there, so a deeper request waits for V_END.
+         STOP_DWELL_S then runs from the halt, at the latest from ROLL_S after the report.
+       - A target close ahead is not given up for a missing reading while the plan still slows down: the car is above CRAWL_V there for longer.
+     LIGHTER than without the switch, by intent: with less than D_MIN left and below about 3.7 m/s (0.75 instead of 1.49 m/s^2 at 1 m/s), and from
+     the early stop report on. The car then rests up to about 1 m farther, inside M. With D_MIN or more left it is lighter only for a moment, after
+     the stop point moved farther or after such an end. LATER in one case: a target that is given up is released from a deeper request, so a stop that
+     shows again right then is armed about 0.2 s later (as with "steady_stop").
+     The switch "unit_early" (OFF by default) lets the early braking go down to A_EARLY_UNIT instead of A_EARLY; it acts only together with
+     "unit_profile".
   3. STOP. From v < V_END the module reports should_stop, so LongControl enters 'stopping' and the car controller's network stop hold holds the car.
      The hold ends when the model's own shouldStop takes over, or STOP_DWELL_S after the stop, or on gas / a lead / a reset. The module never holds
      the car longer than that: the network's own decision (shouldStop, its request) decides the go as before.
@@ -35,8 +52,9 @@ on the new minimum):
 
 The numbers come from the study of 12-19/20 and a closed-loop what-if.
 Switches (live tune HyundaiStockAccTune, read at the planner's start): "stop_target" (steps 2 to 4), "early_brake" (step 1) and "steady_stop"
-(the end of step 2), all on by default: {"steady_stop": false} switches the last one off. The defaults are in opendbc's PlannerSwitches, and the
-planner always passes all three (the constructor below keeps steady_stop=False: a module made without the switch is the one before it existed).
+(the end of step 2), all on by default: {"steady_stop": false} switches the last one off. "unit_profile" and "unit_early" (step 2) are off by default.
+The defaults are in opendbc's PlannerSwitches, and the planner always passes all five (the constructor below keeps steady_stop=False: a module made
+without the switch is the one before it existed).
 Pure Python: the logger and math only, so the tests and the replay scripts can use it alone.
 """
 import math
@@ -94,6 +112,16 @@ class StopTargetParams:
   # the end of the target (only with the switch steady_stop, on by default)
   end_a: float = 1.0         # m/s^2, the request that is left at v_end (the car then brakes about 0.8, the level that its own hold keeps after the stop flag)
   end_k: float = 0.7         # 1/s, ... and this much more per m/s above it
+  # the car's own stopping profile (only with the switch unit_profile, off by default)
+  prof_a: float = 0.6        # m/s^2, the car's own cruise brakes this much just before the halt
+  prof_k: float = 0.15       # 1/s, ... and this much more per m/s
+  end_room: float = 2.5      # m, once less than d_min is left the car may use this much of the margin to end the stop softly
+  flag_v: float = 0.8        # m/s, the stop is reported below this speed (above v_end) ...
+  flag_d: float = 0.6        # m, ... with less than this left to the target ...
+  flag_a: float = 0.85       # m/s^2, ... and a request no deeper than this (the car keeps the brake that it has then: a hard one would be a hard halt) ...
+  flag_s: float = 0.25       # s, ... for this long (the car follows the request that late)
+  roll_s: float = 4.0        # s, the car must have stopped this long after that report; else the dwell time of the stop runs from there
+  a_early_unit: float = 0.85  # m/s^2, the deepest request of the early braking with the switch unit_early (instead of a_early)
   # the end
   v_end: float = 0.3         # m/s, the car is stopped below this: should_stop
   stop_a: float = 0.5        # m/s^2, the request while stopped (negative)
@@ -124,15 +152,18 @@ class StockAccStopTarget:
   but the output object (reused)."""
 
   def __init__(self, dt: float = DT, stop_target: bool = True, early_brake: bool = True, params: StopTargetParams = DEFAULT,
-               steady_stop: bool = False):
+               steady_stop: bool = False, unit_profile: bool = False, unit_early: bool = False):
     self.dt = dt
     self.p = params
     self.stop_target = bool(stop_target)
     self.early_brake = bool(early_brake)
     self.steady_stop = bool(steady_stop)
+    self.unit_profile = bool(unit_profile)
+    self.unit_early = bool(unit_early) and self.unit_profile  # (it has no effect alone)
     n = lambda s: max(1, round(s / dt))  # noqa: E731
     self.arm_n, self.rel_n, self.trust_n = n(params.arm_s), n(params.rel_s), n(params.trust_s)
-    self.hold_n, self.lead_on_n, self.dwell_n = n(params.hold_s), n(params.lead_on_s), n(params.stop_dwell_s)
+    self.hold_n, self.lead_on_n, self.dwell_n, self.flag_n = n(params.hold_s), n(params.lead_on_s), n(params.stop_dwell_s), n(params.flag_s)
+    self.roll_n = n(params.roll_s)
     self.out = StopTargetOut()
     self.state = IDLE
     self.reset()
@@ -149,6 +180,7 @@ class StockAccStopTarget:
     self._rel_count = 0
     self._rel_rate = self.p.ju_rel  # the rise of the request in RELEASE (set when it starts)
     self._trust_count = 0
+    self._soft = 0       # frames in a row in the target with a request no deeper than flag_a (unit_profile)
     self._no_read = 0
     self._lead_count = 0
     self._lead_off = 0
@@ -230,7 +262,8 @@ class StockAccStopTarget:
         self.x_goal = min(x_m, self.x_goal + p.r_far * self.dt)
       self._no_read = 0
     else:
-      self._no_read += 1
+      if not (self._no_read >= self.hold_n and self._near_end(v, plan is None or low < p.h_frac * v)):
+        self._no_read += 1
       if self._no_read > 3:
         self._raw = []
       if self._no_read > self.hold_n and self.state != STOP and not (self.state == TRUST and v < p.crawl_v):
@@ -240,7 +273,7 @@ class StockAccStopTarget:
     if st == IDLE:
       self._idle(plan, low, tq, v, lead, v_short if math.isfinite(v_short) and v_short > 0.0 else 0.0)
     elif st == EARLY or st == TRUST:
-      self._active(v, low, read_ok, lead)
+      self._active(v, low, read_ok, lead, a_base)
     elif st == STOP:
       self._stopped(v, lead, model_stop)
     elif st == DONE:
@@ -253,13 +286,21 @@ class StockAccStopTarget:
     if self.state == EARLY:
       if self.early_brake:
         need = self._need(v)
-        a_des = -(p.a_early if need is None else min(p.a_early, need))
+        a_des = -(p.a_early if need is None else min(p.a_early_unit if self.unit_early else p.a_early, need * self._front(v)))
     elif self.state == TRUST:
       need = self._need(v)
-      a = p.cap if need is None else min(p.cap, need)
+      a = p.cap if need is None else min(p.cap, need * self._front(v))
       if v < p.floor_v:
         a = max(a, p.floor_a)
-      if self.steady_stop and need is not None and self.x_goal - p.margin - self.odo < p.d_min and math.isfinite(self._a_mod):
+      left = math.inf if need is None else self.x_goal - p.margin - self.odo
+      if self.unit_profile and -p.end_room < left < p.d_min:
+        # the target is reached: end like the car's own cruise. The profile only slows the release (never deeper than the request of the frame
+        # before, floor_a does not act); only the need to stop within end_room may be deeper
+        line = p.prof_a + p.prof_k * v
+        if math.isfinite(self._a_mod):
+          line = min(line, -self._a_mod)
+        a = min(max(line, v * v / (2.0 * max(left + p.end_room, p.d_min))), p.cap)
+      elif self.steady_stop and left < p.d_min and math.isfinite(self._a_mod):
         # the target is reached: let go along the line, never deeper than the request of the frame before
         a = max(a, min(p.end_a + p.end_k * max(v - p.v_end, 0.0), -self._a_mod, p.cap))
       a_des = -a
@@ -299,6 +340,20 @@ class StockAccStopTarget:
     d = self.x_goal - self.p.margin - self.odo
     return v * v / (2.0 * max(d, self.p.d_min))
 
+  def _front(self, v: float) -> float:
+    """unit_profile: the car's own profile a(v) = prof_a + prof_k v, scaled so that it ends at the target, is this factor (1 at the halt, more above)
+    times the constant deceleration to the same place. (The profile needs the distance (u - ln(1 + u)) prof_a / prof_k^2, u = v prof_k / prof_a.)"""
+    u = v * self.p.prof_k / self.p.prof_a
+    if not self.unit_profile or u < 1e-3:
+      return 1.0
+    return max(2.0 * (1.0 + u) * (u - math.log1p(u)) / (u * u), 1.0)
+
+  def _near_end(self, v: float, slows: bool) -> bool:
+    """unit_profile: the car is at the end of the target and the plan does not speed up (or cannot be used). The stop point is under the car then and
+    gives no reading; the hold's time does not run out, so the target stays until the car has stopped"""
+    return self.unit_profile and self.state == TRUST and self.x_goal is not None and slows and \
+      (v < self.p.floor_v or self.x_goal - self.p.margin - self.odo < self.p.d_min)
+
   def _idle(self, plan, low, tq, v, lead, v_short) -> None:
     p = self.p
     v_arm = v + v_short  # the speed without the glide: a glide must not take the early braking away. The upper limit is on the real speed
@@ -318,7 +373,7 @@ class StockAccStopTarget:
       self._trust_count = 0
       self._a_mod = math.inf
 
-  def _active(self, v, low, read_ok, lead) -> None:
+  def _active(self, v, low, read_ok, lead, a_base) -> None:
     p = self.p
     if lead:
       self._to(RELEASE, v)
@@ -338,16 +393,24 @@ class StockAccStopTarget:
         self._no_read = 0
       return
     # TRUST
-    if v < p.v_end:
+    self._soft = self._soft + 1 if min(self._a_mod, a_base) >= -p.flag_a else 0
+    early_flag = self.unit_profile and self._soft >= self.flag_n and v < p.flag_v and self.x_goal is not None and \
+      -p.end_room < self.x_goal - p.margin - self.odo < p.flag_d
+    if v < p.v_end or early_flag:
       self._to(STOP, v)
-      self._dwell = 0
+      self._dwell = 0 if v < p.v_end else -self.roll_n
       return
     if self._no_read > self.hold_n and v >= p.crawl_v:  # the plan no longer shows a stop (at a crawl the car finishes the stop)
       self._to(RELEASE, v)
 
   def _stopped(self, v, lead, model_stop) -> None:
     p = self.p
-    self._dwell += 1
+    if self._dwell < 0 and p.v_end <= v <= p.v_go:  # unit_profile, reported while the car still rolls: the hold's time starts at the halt
+      self._dwell += 1
+      if lead:
+        self._to(RELEASE, v)  # as in the target
+      return
+    self._dwell = max(self._dwell, 0) + 1
     if lead or v > p.v_go or model_stop or self._dwell >= self.dwell_n:
       self._to(DONE, v)
       self._a_mod = math.inf

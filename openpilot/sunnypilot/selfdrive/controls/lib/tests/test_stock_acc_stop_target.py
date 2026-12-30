@@ -1008,5 +1008,199 @@ class TestSteadyStop(unittest.TestCase):
       self.assertLess(sum(g[0] == S.RELEASE for g in on) * DT, 1.0, name)
 
 
+def random_frames(seed, n=400):
+  """a car that follows some of the need, with plans that come and go, a stop point that moves, leads, bad numbers and the driver's accelerator"""
+  r = random.Random(seed)
+  v, xs, x, kind, lead, frames = r.uniform(6.5, 17.0), r.uniform(18.0, 90.0), 0.0, 0, (False, 0.0), []
+  for _ in range(n):
+    if r.random() < 0.04:
+      kind = r.choice((0, 0, 0, 0, 1, 2, 3))
+    if r.random() < 0.005:
+      lead = r.choice(((False, 0.0), (False, 0.0), (True, r.uniform(2.0, 40.0)), (True, math.nan)))
+    if r.random() < 0.02:
+      xs += r.uniform(-4.0, 4.0)
+    d = xs - x
+    pos, vel = (plan_stop(v, d) if kind == 0 else plan_stop(v, d, vmin=r.uniform(0.5, 2.8)) if kind == 1 else plan_cruise(v) if kind == 2
+                else ([math.nan] * 33, [math.nan] * 33))
+    frames.append((v, pos, vel, *lead, r.uniform(-1.5, 0.8), v < 0.2 and r.random() < 0.1, r.random() < 0.001))
+    need = v * v / (2.0 * max(d - DEFAULT.margin, 0.7))
+    v = max(v + (r.uniform(-1.3, 0.1) * min(need, 3.0) + r.uniform(-0.8, 0.8)) * DT, 0.0)
+    x += v * DT
+  return frames
+
+
+class TestUnitProfile(unittest.TestCase):
+  """the switches unit_profile (a stop with the stopping profile of the car's own cruise unit) and unit_early, both off by default"""
+  P = DEFAULT
+
+  @staticmethod
+  def make(early=False):
+    return StockAccStopTarget(DT, steady_stop=True, unit_profile=True, unit_early=early)
+
+  def test_off_and_unit_early_alone_change_nothing(self):
+    m = StockAccStopTarget(DT)
+    self.assertEqual((m.unit_profile, m.unit_early), (False, False))
+    self.assertFalse(StockAccStopTarget(DT, unit_early=True).unit_early)
+    sets = [f for f, _ in approaches().values()] + [random_frames(s) for s in range(60)]
+    for i, frames in enumerate(sets):
+      want = replay(StockAccStopTarget(DT, steady_stop=True), frames)
+      self.assertEqual(replay(StockAccStopTarget(DT, steady_stop=True, unit_profile=False, unit_early=False), frames), want, i)
+      self.assertEqual(replay(StockAccStopTarget(DT, steady_stop=True, unit_early=True), frames), want, i)
+
+  def test_the_factor(self):
+    m = self.make()
+    self.assertEqual(m._front(0.0), 1.0)
+    prev = 1.0
+    for v in (0.5, 1.0, 2.0, 5.0, 10.0, 18.0):
+      # the car that brakes with a scaled profile c * (prof_a + prof_k v) needs the distance of the factor's constant deceleration
+      dx, u = 0.0, v
+      while u > 0.0:
+        dx += u * 1e-3 / (self.P.prof_a + self.P.prof_k * u)
+        u -= 1e-3
+      self.assertAlmostEqual(m._front(v), (self.P.prof_a + self.P.prof_k * v) * dx / (v * v / 2.0), delta=0.01)
+      self.assertGreater(m._front(v), prev)
+      prev = m._front(v)
+
+  def test_never_lighter_than_the_constant_deceleration_before_the_last_metre(self):
+    # steady speed and distance: the settled request is the deceleration to the target times the factor, at most the cap
+    for v, left in ((10.0, 40.0), (8.0, 25.0), (5.0, 12.0), (3.0, 4.0), (2.0, 1.5), (9.0, 12.0)):
+      m = self.make()
+      run(m, 10.0, plan_stop(10.0, 40.0), 10)
+      for _ in range(80):
+        m._raw, m.x_goal = [], m.odo + self.P.margin + left + v * DT
+        out = run(m, v, ([self.P.margin + left] * 33, [0.0] * 33))
+      self.assertEqual(out.state, S.TRUST)
+      const = v * v / (2.0 * left)
+      self.assertLessEqual(out.a_req, -min(const, self.P.cap) + 1e-6, (v, left))
+      self.assertAlmostEqual(out.a_req, -min(const * m._front(v), self.P.cap), places=2, msg=(v, left))
+
+  def test_against_the_module_without_it_on_the_same_frames(self):
+    # both in the target with d_min or more left: lighter only for a moment, after the stop point moved or after the end rule: at most 1.2 m/s^2, only
+    # below 3.8 m/s. (Not counted: the 3 s after the two were in different states. A release from a deeper request ends later, so the next stop is
+    # armed later; the delay is checked instead.) Never deeper than the cap, and never a faster change than the module's own limits
+    lighter = below = total = late = 0
+    p = self.P
+    for frames in [f for f, _ in approaches().values()] + [random_frames(s) for s in range(150)]:
+      a, b, prev, apart, arm = StockAccStopTarget(DT, steady_stop=True), self.make(), INF, -99, None
+      for i, f in enumerate(frames):
+        oa, ob = a.update(*f), b.update(*f)
+        if ob.a_req < INF:
+          self.assertGreaterEqual(ob.a_req, min(-p.cap, f[5], prev) - 1e-9)
+          if prev < INF:
+            self.assertLessEqual(ob.a_req - prev, max(p.ju_trust, p.ju, b._rel_rate) * DT + 1e-9, i)
+            self.assertGreaterEqual(ob.a_req - prev, -p.jd_trust * DT - 1e-9 if ob.state != S.RELEASE else -INF, i)
+        prev = ob.a_req
+        if oa.state != ob.state:
+          apart = i
+        if oa.state == S.EARLY and ob.state in (S.RELEASE, S.IDLE):  # armed here, not yet there
+          arm = i if arm is None else arm
+          late = max(late, i - arm + 1)
+        else:
+          arm = None
+        if oa.state == ob.state == S.TRUST and ob.remaining >= p.d_min and i - apart > 60:
+          total += 1
+          if ob.a_req > oa.a_req + 1e-9:
+            lighter += 1
+            self.assertLess(f[0], 3.8)
+            self.assertLess(ob.a_req - oa.a_req, 1.2)
+            below += ob.a_req > -min(f[0] ** 2 / (2.0 * ob.remaining), p.cap) + 0.35
+    self.assertGreater(total, 5000)
+    self.assertLess(lighter, 0.01 * total)
+    self.assertLessEqual(late * DT, 0.5)
+    self.assertEqual(below, 0)  # (then still within 0.35 m/s^2 of the constant deceleration)
+
+  def last_metre(self, v, left, a_mod, n=60, a_base=0.0):
+    """the speed and the distance stay: the request settles"""
+    m = self.make()
+    run(m, 10.0, plan_stop(10.0, 40.0), 10)
+    m._a_mod, m._soft = a_mod, 0
+    for _ in range(n):
+      m._raw, m.x_goal = [], m.odo + self.P.margin + left + v * DT
+      out = run(m, v, ([0.0] * 33, [0.0] * 33), a_base=a_base)
+      if out.state != S.TRUST:
+        break
+    return m, out
+
+  def test_the_end_line(self):
+    p = self.P
+    for v in (3.0, 2.0, 1.0):
+      _, out = self.last_metre(v, 0.9, -p.cap)
+      self.assertAlmostEqual(out.a_req, -max(p.prof_a + p.prof_k * v, v * v / (2.0 * (0.9 + p.end_room))), places=6, msg=v)
+    _, out = self.last_metre(3.0, -2.0, -p.cap)  # the margin is nearly used: the need to stop within it is firmer than the line
+    self.assertAlmostEqual(out.a_req, -p.cap, places=6)
+    _, out = self.last_metre(1.0, 0.9, -0.5)     # never deeper than the frame before
+    self.assertAlmostEqual(out.a_req, -0.5, places=6)
+    for v in (1.5, 1.0):                         # past end_room: as without the switch
+      _, out = self.last_metre(v, -2.7, -p.cap)
+      self.assertAlmostEqual(out.a_req, -(p.end_a + p.end_k * (v - p.v_end)), places=6)
+
+  def test_the_early_stop_report_and_its_conditions(self):
+    p = self.P
+    m, out = self.last_metre(0.7, 0.4, -0.7, n=StockAccStopTarget(DT).flag_n)
+    self.assertEqual((out.state, out.should_stop), (S.STOP, True))
+    m, out = self.last_metre(0.7, 0.4, -0.7, n=m.flag_n - 1)
+    self.assertEqual(out.state, S.TRUST)                                     # not before flag_s
+    for kw in ({'v': 0.85, 'left': 0.4}, {'v': 0.7, 'left': 0.7}, {'v': 0.7, 'left': -2.7}, {'v': 0.7, 'left': 0.4, 'a_base': -1.0}):
+      self.assertEqual(self.last_metre(a_mod=-0.7, **kw)[1].state, S.TRUST, kw)  # too fast, too far, too far past it, the network brakes harder
+    m, out = self.last_metre(0.7, 0.4, -p.cap, n=10)
+    self.assertEqual(out.state, S.TRUST)                                     # the request is still deeper than flag_a
+    _, out = self.last_metre(0.29, 0.7, -p.cap, n=1)
+    self.assertEqual(out.state, S.STOP)                                      # below v_end always, as without the switch
+
+  def rolling(self):
+    m, out = self.last_metre(0.7, 0.4, -0.7)
+    self.assertEqual(out.state, S.STOP)
+    return m, ([0.0] * 33, [0.0] * 33)
+
+  def test_the_stop_after_an_early_report(self):
+    m, plan = self.rolling()
+    self.assertEqual(run(m, 0.5, plan, 40, model_stop=True).state, S.STOP)   # rolling: the model's stop does not end it, nor the dwell time
+    self.assertTrue(m.out.should_stop)
+    self.assertEqual(run(m, 0.0, plan, m.dwell_n - 1).state, S.STOP)         # the dwell time runs from the halt
+    self.assertEqual(run(m, 0.0, plan).state, S.DONE)
+    m, plan = self.rolling()
+    self.assertEqual(run(m, 0.5, plan, m.roll_n + m.dwell_n - 1).state, S.STOP)  # a car that does not halt: no longer than roll_s + stop_dwell_s
+    self.assertEqual(run(m, 0.5, plan, 2).state, S.DONE)
+    m, plan = self.rolling()
+    self.assertEqual(run(m, 1.1, plan).state, S.DONE)                        # it moves off
+    m, plan = self.rolling()
+    self.assertEqual(run(m, 0.5, plan, m.lead_on_n, lead=(True, 4.0)).state, S.RELEASE)
+    m, plan = self.rolling()
+    self.assertEqual(run(m, 0.5, plan, override=True).state, S.IDLE)
+
+  def test_the_target_is_kept_near_the_stop(self):
+    p = self.P
+    near, bad = ([0.0] * 33, [0.0] * 33), ([math.nan] * 33, [math.nan] * 33)
+    for plan, v, left, want in ((near, 1.5, 0.5, S.TRUST), (bad, 1.5, 5.0, S.TRUST), (plan_cruise(1.5), 1.5, 0.5, S.RELEASE), (bad, 4.0, 5.0, S.RELEASE)):
+      for on in (True, False):
+        m = self.make() if on else StockAccStopTarget(DT, steady_stop=True)
+        run(m, 10.0, plan_stop(10.0, 40.0), 10)
+        m._raw, m._a_mod, states = [], -0.8, []
+        for _ in range(m.hold_n + 5):
+          m.x_goal = m.odo + p.margin + left + v * DT
+          states.append(run(m, v, plan).state)
+        self.assertEqual(S.RELEASE in states, not (on and want == S.TRUST), (on, v, left, want))
+
+  def test_closed_loop(self):
+    for v, xs in ((7.0, 30.0), (11.0, 60.0), (14.0, 90.0)):
+      today, unit = (ClosedLoop(v, xs, m=m).run(30.0) for m in (StockAccStopTarget(DT, steady_stop=True), self.make()))
+      self.assertEqual(unit.v, 0.0)
+      self.assertAlmostEqual(unit.x, today.x, delta=1.0)
+      self.assertLess(unit.x, xs)
+      last = [next(e for e in c.log if e[2]) for c in (today, unit)]  # the first frame of the stop report
+      self.assertLess(last[0][3], self.P.v_end)
+      self.assertTrue(0.6 < last[1][3] < self.P.flag_v, last[1])
+      self.assertGreater(last[1][1], -self.P.flag_a)
+
+  def test_unit_early(self):
+    p = self.P
+    for early, limit in ((False, p.a_early), (True, p.a_early_unit)):
+      m = self.make(early)
+      m.trust_n = 10 ** 9  # (stay in the early stage)
+      out = run(m, 12.0, plan_stop(12.0, 40.0), 60)
+      self.assertEqual(out.state, S.EARLY)
+      self.assertAlmostEqual(out.a_req, -limit, places=6)
+
+
 if __name__ == '__main__':
   unittest.main()
