@@ -5,9 +5,12 @@
 #include <memory>
 
 #include "common/swaglog.h"
+#include "common/timing.h"
 
-// ms, TIMEOUT is 0 and libusb waits forever on 0. a hung panda has to end pandad, so pandad.py can reset it
-#define USB_CONTROL_TIMEOUT 5000
+// ms, TIMEOUT is 0 and libusb waits forever on 0. a hung panda has to end pandad, so pandad.py can reset it.
+// this has to be well before the panda's own heartbeat limit of 5 s: until then the last steering command can stay active
+#define USB_CONTROL_TIMEOUT 500
+#define USB_MAX_FAILURE_TIME 1000
 #define USB_BULK_READ_TIMEOUT 100
 #define USB_BULK_WRITE_TIMEOUT 5
 
@@ -138,17 +141,20 @@ finish:
   return serials;
 }
 
-void PandaUsbHandle::handle_usb_issue(int err, const char func[]) {
+// failing_since is the time of the first failure of the current transfer, 0 for none yet
+void PandaUsbHandle::handle_usb_issue(double &failing_since, int err, const char func[]) {
   LOGE_100("usb error %d \"%s\" in %s", err, libusb_strerror((enum libusb_error)err), func);
-  if (err == LIBUSB_ERROR_NO_DEVICE || err == LIBUSB_ERROR_TIMEOUT) {
+  const double now = millis_since_boot();
+  if (failing_since == 0) failing_since = now;
+  if (err == LIBUSB_ERROR_NO_DEVICE || (now - failing_since) >= USB_MAX_FAILURE_TIME) {
     LOGE("lost connection");
     connected = false;
   }
-  // TODO: check other errors, is simply retrying okay?
 }
 
 int PandaUsbHandle::control_write(uint8_t bRequest, uint16_t wValue, uint16_t wIndex, unsigned int timeout) {
   int err;
+  double failing_since = 0;
   const uint8_t bmRequestType = LIBUSB_ENDPOINT_OUT | LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_RECIPIENT_DEVICE;
 
   if (!connected) {
@@ -158,7 +164,7 @@ int PandaUsbHandle::control_write(uint8_t bRequest, uint16_t wValue, uint16_t wI
   std::lock_guard lk(hw_lock);
   do {
     err = libusb_control_transfer(dev_handle, bmRequestType, bRequest, wValue, wIndex, NULL, 0, timeout ? timeout : USB_CONTROL_TIMEOUT);
-    if (err < 0) handle_usb_issue(err, __func__);
+    if (err < 0) handle_usb_issue(failing_since, err, __func__);
   } while (err < 0 && connected);
 
   return err;
@@ -166,6 +172,7 @@ int PandaUsbHandle::control_write(uint8_t bRequest, uint16_t wValue, uint16_t wI
 
 int PandaUsbHandle::control_read(uint8_t bRequest, uint16_t wValue, uint16_t wIndex, unsigned char *data, uint16_t wLength, unsigned int timeout) {
   int err;
+  double failing_since = 0;
   const uint8_t bmRequestType = LIBUSB_ENDPOINT_IN | LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_RECIPIENT_DEVICE;
 
   if (!connected) {
@@ -175,7 +182,7 @@ int PandaUsbHandle::control_read(uint8_t bRequest, uint16_t wValue, uint16_t wIn
   std::lock_guard lk(hw_lock);
   do {
     err = libusb_control_transfer(dev_handle, bmRequestType, bRequest, wValue, wIndex, data, wLength, timeout ? timeout : USB_CONTROL_TIMEOUT);
-    if (err < 0) handle_usb_issue(err, __func__);
+    if (err < 0) handle_usb_issue(failing_since, err, __func__);
   } while (err < 0 && connected);
 
   return err;
@@ -184,6 +191,7 @@ int PandaUsbHandle::control_read(uint8_t bRequest, uint16_t wValue, uint16_t wIn
 int PandaUsbHandle::bulk_write(unsigned char endpoint, unsigned char* data, int length, unsigned int timeout) {
   int err;
   int transferred = 0;
+  double failing_since = 0;
 
   if (!connected) {
     return 0;
@@ -199,7 +207,7 @@ int PandaUsbHandle::bulk_write(unsigned char endpoint, unsigned char* data, int 
       LOGW("Transmit buffer full");
       break;
     } else if (err != 0 || length != transferred) {
-      handle_usb_issue(err, __func__);
+      handle_usb_issue(failing_since, err, __func__);
     }
   } while (err != 0 && connected);
 
@@ -209,6 +217,7 @@ int PandaUsbHandle::bulk_write(unsigned char endpoint, unsigned char* data, int 
 int PandaUsbHandle::bulk_read(unsigned char endpoint, unsigned char* data, int length, unsigned int timeout) {
   int err;
   int transferred = 0;
+  double failing_since = 0;
 
   if (!connected) {
     return 0;
@@ -223,8 +232,9 @@ int PandaUsbHandle::bulk_read(unsigned char endpoint, unsigned char* data, int l
       break; // timeout is okay to exit, recv still happened
     } else if (err == LIBUSB_ERROR_OVERFLOW) {
       LOGE_100("overflow got 0x%x", transferred);
+      handle_usb_issue(failing_since, err, __func__);
     } else if (err != 0) {
-      handle_usb_issue(err, __func__);
+      handle_usb_issue(failing_since, err, __func__);
     }
 
   } while (err != 0 && connected);

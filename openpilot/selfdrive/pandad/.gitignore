@@ -1,3 +1,4 @@
 pandad
 pandad_api_impl.cpp
+tests/test_panda_usb
 tests/test_pandad_canprotocol
