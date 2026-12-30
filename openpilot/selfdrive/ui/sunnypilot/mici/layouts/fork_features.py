@@ -45,6 +45,7 @@ class ForkFeaturesLayoutMici(NavScroller):
 
     self._stock_button_timing = BigParamControl("stock-like speed button timing", "StockCruiseButtonTiming")
     self._stock_cruise_buttons = BigParamControl("cruise buttons like the car", "StockCruiseButtons")
+    self._stock_cruise_buttons.set_enabled(lambda: ui_state.is_offroad())  # read at the drive start
 
     self._scroller.add_widgets([
       self._stock_like_acc,
