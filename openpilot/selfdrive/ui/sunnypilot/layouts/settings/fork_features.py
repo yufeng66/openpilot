@@ -24,6 +24,32 @@ HINT_FONT_SIZE = 36
 STOCK_LIKE_ACC_MODES = (0, 1, 3)  # HyundaiStockLikeAcc value of each button of the cruise controller selector
 
 
+# The rules of the cruise controller selector, shared with the comma four panel (mici/layouts/fork_features.py)
+def stock_like_acc_button(params: Params) -> int:
+  """The button of the stored mode, with the same reading as the car: 1 and 3 are modes, anything else is openpilot's own cruise."""
+  mode = int(params.get("HyundaiStockLikeAcc", return_default=True) or 0)
+  return STOCK_LIKE_ACC_MODES.index(mode) if mode in STOCK_LIKE_ACC_MODES else 0
+
+
+def stock_like_acc_available() -> bool:
+  """The selector is shown only on a Hyundai CAN/CAN-FD blended car with alpha longitudinal available."""
+  if VehicleLayout.get_brand() != "hyundai":
+    return False
+  alpha_long_available, can_canfd_blended = hyundai_platform_flags()
+  return alpha_long_available and can_canfd_blended
+
+
+def stock_like_acc_blocker() -> str | None:
+  """The first condition that locks the selector: "onroad", "longitudinal" (not enabled), "radar" (not full radar). None: it can be changed."""
+  if not ui_state.is_offroad():
+    return "onroad"
+  if not ui_state.has_longitudinal_control:
+    return "longitudinal"
+  if int(ui_state.params.get("RadarTracks", return_default=True) or 0) != 2:
+    return "radar"
+  return None
+
+
 class SectionHeader(Widget):
   def __init__(self, title: Callable[[], str]):
     super().__init__()
@@ -173,20 +199,12 @@ class ForkFeaturesLayout(Widget):
     return ui_state.params.get_bool("EnforceTorqueControl") and ui_state.params.get_bool("LiveTorqueParamsToggle")
 
   def _stock_like_acc_mode(self) -> int:
-    # the button of the stored mode, with the same reading as the car: 1 and 3 are modes, anything else is openpilot's own cruise
-    mode = int(self._params.get("HyundaiStockLikeAcc", return_default=True) or 0)
-    return STOCK_LIKE_ACC_MODES.index(mode) if mode in STOCK_LIKE_ACC_MODES else 0
+    return stock_like_acc_button(self._params)
 
   def _set_stock_like_acc(self, button_index: int):
     self._params.put("HyundaiStockLikeAcc", STOCK_LIKE_ACC_MODES[button_index], block=True)
 
   def _update_stock_like_acc(self):
-    # shown only on a Hyundai CAN/CAN-FD blended car with alpha longitudinal available
-    available = False
-    if VehicleLayout.get_brand() == "hyundai":
-      alpha_long_available, can_canfd_blended = hyundai_platform_flags()
-      available = alpha_long_available and can_canfd_blended
-
     mode = self._stock_like_acc_mode()
     mode_desc = (tr("sunnypilot: the normal sunnypilot cruise, unchanged."),
                  tr("Stock Copy: an exact copy of the car's own adaptive cruise. It uses the front radar and the car's camera, not the " +
@@ -200,20 +218,18 @@ class ForkFeaturesLayout(Widget):
     stock_like_desc = mode_desc + " " + tr("Test feature. Stock Copy and Stock+Model need sunnypilot Longitudinal Control (Alpha) and " +
                                            "Radar Tracks set to full radar. Without the radar's track messages the car stays on the " +
                                            "sunnypilot cruise. A change applies at the next drive.")
-    long_enabled = ui_state.has_longitudinal_control
-    full_radar = int(ui_state.params.get("RadarTracks", return_default=True) or 0) == 2
-    disabled = not ui_state.is_offroad() or not long_enabled or not full_radar
-    if not ui_state.is_offroad():
+    blocker = stock_like_acc_blocker()
+    if blocker == "onroad":
       stock_like_desc = tr("This feature is unavailable while the car is onroad.")
-    elif not long_enabled:
+    elif blocker == "longitudinal":
       stock_like_desc = tr("This feature is unavailable because sunnypilot Longitudinal Control (Alpha) is not enabled.")
-    elif not full_radar:
+    elif blocker == "radar":
       stock_like_desc = tr("This feature is unavailable because Radar Tracks is not set to full radar.")
-    self._stock_like_acc_setting.action_item.set_enabled(not disabled)
+    self._stock_like_acc_setting.action_item.set_enabled(blocker is None)
     self._stock_like_acc_setting.action_item.set_selected_button(mode)  # follows the param (sunnylink can change it)
     self._stock_like_acc_setting.set_description(stock_like_desc)
     self._stock_like_acc_setting.show_description(True)
-    self._stock_like_acc_setting.set_visible(available)
+    self._stock_like_acc_setting.set_visible(stock_like_acc_available())
 
   def _update_state(self):
     super()._update_state()

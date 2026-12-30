@@ -1,14 +1,44 @@
 """
 Fork Features: the settings this fork adds on top of stock sunnypilot, in one panel (comma 4 screen).
 """
-from openpilot.selfdrive.ui.mici.widgets.button import BigParamControl, BigMultiParamToggle
+from openpilot.selfdrive.ui.mici.widgets.button import BigMultiToggle, BigParamControl, BigMultiParamToggle, GreyBigButton
+from openpilot.selfdrive.ui.sunnypilot.layouts.settings.fork_features import (STOCK_LIKE_ACC_MODES, stock_like_acc_available,
+                                                                              stock_like_acc_blocker, stock_like_acc_button)
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.widgets.scroller import NavScroller
+
+STOCK_LIKE_ACC_OPTIONS = ["sunnypilot", "stock copy", "stock+model"]  # in the order of STOCK_LIKE_ACC_MODES
+
+# The card beside the cruise controller selector: why it is locked, or else the warning of the selected mode
+STOCK_LIKE_ACC_BLOCKED = {
+  "onroad": "cruise controller: unavailable while the car is onroad.",
+  "longitudinal": "cruise controller: turn on alpha longitudinal in developer first.",
+  "radar": "cruise controller: set radar tracks to full radar first.",
+}
+STOCK_LIKE_ACC_WARNING = (
+  "",
+  "at highway speed it may not brake for a standing car. stay ready to brake.",
+  "at highway speed it may not stop in time for a standing car. stay ready to brake.",
+)
 
 
 class ForkFeaturesLayoutMici(NavScroller):
   def __init__(self):
     super().__init__()
+
+    # HyundaiStockLikeAcc. Not a BigMultiParamToggle: that one stores the index of the option, and the modes are 0, 1 and 3
+    self._stock_like_acc = BigMultiToggle("cruise controller", STOCK_LIKE_ACC_OPTIONS, select_callback=self._set_stock_like_acc,
+                                          description="Test feature.\n" +
+                                                      "sunnypilot: the normal sunnypilot cruise, unchanged.\n" +
+                                                      "stock copy: a copy of the car's own cruise. It uses the front radar and the car's camera, " +
+                                                      "not the driving model.\n" +
+                                                      "At highway speed, stock copy brakes very late or not at all for a standing car.\n" +
+                                                      "stock+model: the car's cruise with this fork's tuning. It also slows down when the driving " +
+                                                      "model plans to slow down.\n" +
+                                                      "At highway speed, stock+model may not stop in time for a standing car. Stay ready to brake.\n" +
+                                                      "Both stock modes need alpha longitudinal and radar tracks set to full radar.\n" +
+                                                      "A change applies at the next drive.")
+    self._stock_like_acc_note = GreyBigButton("", "")
 
     self._radar_tracks = BigMultiParamToggle("radar tracks", "RadarTracks", ["off", "lead only", "full radar"])
     self._draw_radar_tracks = BigParamControl("draw radar tracks", "DrawRadarTracks")
@@ -17,6 +47,8 @@ class ForkFeaturesLayoutMici(NavScroller):
     self._stock_cruise_buttons = BigParamControl("cruise buttons like the car", "StockCruiseButtons")
 
     self._scroller.add_widgets([
+      self._stock_like_acc,
+      self._stock_like_acc_note,
       self._stock_button_timing,
       self._stock_cruise_buttons,
       self._radar_tracks,
@@ -24,6 +56,25 @@ class ForkFeaturesLayoutMici(NavScroller):
     ])
 
     ui_state.add_engaged_transition_callback(self._update_toggles)
+
+  def _set_stock_like_acc(self, option: str):
+    ui_state.params.put("HyundaiStockLikeAcc", STOCK_LIKE_ACC_MODES[STOCK_LIKE_ACC_OPTIONS.index(option)], block=True)
+
+  def _update_state(self):
+    super()._update_state()
+    # each frame, before the selector handles a touch: it must not change onroad, and it follows the param (sunnylink can change it)
+    available = stock_like_acc_available()
+    blocker = stock_like_acc_blocker()
+    button = stock_like_acc_button(ui_state.params)
+    if self._stock_like_acc.value != STOCK_LIKE_ACC_OPTIONS[button]:
+      self._stock_like_acc.set_value(STOCK_LIKE_ACC_OPTIONS[button])
+    self._stock_like_acc.set_visible(available)
+    self._stock_like_acc.set_enabled(blocker is None)
+
+    note = STOCK_LIKE_ACC_WARNING[button] if blocker is None else STOCK_LIKE_ACC_BLOCKED[blocker]
+    if self._stock_like_acc_note.value != note:
+      self._stock_like_acc_note.set_value(note)
+    self._stock_like_acc_note.set_visible(available and bool(note))
 
   def show_event(self):
     super().show_event()
