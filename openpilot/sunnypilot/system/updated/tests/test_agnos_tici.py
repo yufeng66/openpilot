@@ -5,8 +5,10 @@ This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
 import json
+import os
 import tempfile
 
+from openpilot.common.basedir import BASEDIR
 from openpilot.common.hardware.comma import agnos
 from openpilot.common.test import OpenpilotTestCase
 
@@ -69,3 +71,12 @@ class TestAgnosTici(OpenpilotTestCase):
     for p in full:
       self._refused(mocker, [q for q in full if q is not p])
     self._refused(mocker, [])
+
+  def test_lists_of_this_branch(self, mocker):
+    # old updaters read agnos.json at one of the last three paths: no list on this branch may hold other bootloaders
+    mocker.patch.object(agnos, "is_tici", return_value=True)
+    for fn in (agnos.AGNOS_TICI_MANIFEST_FILE, "openpilot/common/hardware/comma/all-partitions.json",
+               agnos.AGNOS_MANIFEST_FILE, "openpilot/system/hardware/tici/agnos.json", "system/hardware/tici/agnos.json"):
+      update = agnos.load_manifest(os.path.join(BASEDIR, fn))
+      assert {p["name"]: p["hash_raw"] for p in update if p["name"] in agnos.TICI_BOOTLOADERS} == agnos.TICI_BOOTLOADERS
+      assert len(update) == 7
