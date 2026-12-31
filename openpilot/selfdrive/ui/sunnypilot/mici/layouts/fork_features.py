@@ -2,7 +2,7 @@
 Fork Features: the settings this fork adds on top of stock sunnypilot, in one panel (comma 4 screen).
 """
 from openpilot.selfdrive.ui.mici.widgets.button import BigMultiToggle, BigParamControl, BigMultiParamToggle, GreyBigButton
-from openpilot.selfdrive.ui.sunnypilot.layouts.settings.fork_features import (STOCK_LIKE_ACC_MODES, stock_like_acc_available,
+from openpilot.selfdrive.ui.sunnypilot.layouts.settings.fork_features import (STOCK_LIKE_ACC_MODES, chill_mode_blocker, stock_like_acc_available,
                                                                               stock_like_acc_blocker, stock_like_acc_button)
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.widgets.scroller import NavScroller
@@ -20,6 +20,14 @@ STOCK_LIKE_ACC_WARNING = (
   "at highway speed it may not brake for a standing car. stay ready to brake.",
   "at highway speed it may not stop in time for a standing car. stay ready to brake.",
 )
+
+# The card beside Chill Mode: why it is locked, or else the warning while it is on
+CHILL_MODE_BLOCKED = {
+  "onroad": "chill mode: unavailable while the car is onroad.",
+  "longitudinal": "chill mode: turn on alpha longitudinal in developer first.",
+  "controller": "chill mode: works only with the cruise controller \"sunnypilot\".",
+}
+CHILL_MODE_WARNING = "no stop for red lights or stop signs. starts alone if the lead leaves or is lost. stay ready to brake."  # (the card holds 4 lines)
 
 
 class ForkFeaturesLayoutMici(NavScroller):
@@ -39,6 +47,18 @@ class ForkFeaturesLayoutMici(NavScroller):
                                                       "Both stock modes need alpha longitudinal and radar tracks set to full radar.\n" +
                                                       "A change applies at the next drive.")
     self._stock_like_acc_note = GreyBigButton("", "")
+
+    self._chill_mode = BigParamControl("chill mode", "ChillMode",
+                                       description="sunnypilot only follows the car ahead and holds the set speed, as before openpilot 1.0.\n" +
+                                                   "It does not stop for red lights or stop signs.\n" +
+                                                   "At a standstill it starts by itself when the car ahead leaves or is no longer detected, also " +
+                                                   "at a red light.\n" +
+                                                   "It does not slow down for curves (smart cruise control still does, if it is on), or for " +
+                                                   "traffic that it does not detect as the car ahead. Stay ready to brake.\n" +
+                                                   "It works with the cruise controller \"sunnypilot\". Off: the standard behavior.\n" +
+                                                   "A change applies at the next drive.")
+    self._chill_mode.set_enabled(lambda: chill_mode_blocker() is None)  # read at the drive start
+    self._chill_mode_note = GreyBigButton("", "")
 
     self._radar_tracks = BigMultiParamToggle("radar tracks", "RadarTracks", ["off", "lead only", "full radar"])
     self._draw_radar_tracks = BigParamControl("draw radar tracks", "DrawRadarTracks")
@@ -66,6 +86,8 @@ class ForkFeaturesLayoutMici(NavScroller):
     self._scroller.add_widgets([
       self._stock_like_acc,
       self._stock_like_acc_note,
+      self._chill_mode,
+      self._chill_mode_note,
       self._stock_button_timing,
       self._stock_cruise_buttons,
       self._radar_tracks,
@@ -95,6 +117,15 @@ class ForkFeaturesLayoutMici(NavScroller):
       self._stock_like_acc_note.set_value(note)
     self._stock_like_acc_note.set_visible(available and bool(note))
 
+    chill_blocker = chill_mode_blocker()
+    if chill_blocker is None:
+      chill_note = CHILL_MODE_WARNING if ui_state.params.get_bool("ChillMode") else ""
+    else:
+      chill_note = CHILL_MODE_BLOCKED[chill_blocker]
+    if self._chill_mode_note.value != chill_note:
+      self._chill_mode_note.set_value(chill_note)
+    self._chill_mode_note.set_visible(bool(chill_note))
+
   def show_event(self):
     super().show_event()
     self._update_toggles()
@@ -102,6 +133,7 @@ class ForkFeaturesLayoutMici(NavScroller):
   def _update_toggles(self):
     ui_state.update_params()
     # Refresh toggles from params to mirror external changes
+    self._chill_mode.refresh()
     self._stock_button_timing.refresh()
     self._stock_cruise_buttons.refresh()
     self._radar_tracks._load_value()

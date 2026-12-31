@@ -1203,6 +1203,40 @@
               ]
             },
             {
+              "key": "ChillMode",
+              "widget": "toggle",
+              "title": "Chill Mode",
+              "description": "sunnypilot only follows the car ahead and holds the set speed, as before openpilot 1.0. It does not stop for red lights or stop signs. At a standstill it starts by itself when the car ahead leaves or is no longer detected, also at a red light. It does not slow down for curves (Smart Cruise Control still does, if it is on), or for traffic that it does not detect as the car ahead. Stay ready to brake. Works with the cruise controller \"sunnypilot\". Off: the standard behavior. A change applies at the next drive.",
+              "enablement": [
+                {
+                  "type": "offroad_only"
+                },
+                {
+                  "type": "capability",
+                  "field": "has_longitudinal_control",
+                  "equals": true
+                },
+                {
+                  "type": "not",
+                  "condition": {
+                    "type": "any",
+                    "conditions": [
+                      {
+                        "type": "param",
+                        "key": "HyundaiStockLikeAcc",
+                        "equals": 1
+                      },
+                      {
+                        "type": "param",
+                        "key": "HyundaiStockLikeAcc",
+                        "equals": 3
+                      }
+                    ]
+                  }
+                }
+              ]
+            },
+            {
               "key": "RadarTracks",
               "widget": "multiple_button",
               "title": "Radar Tracks",

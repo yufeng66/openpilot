@@ -250,7 +250,7 @@ class TestForkFeatureItems(OpenpilotTestCase):
   """The other settings of the on-device Fork Features panel, with the gates of that panel."""
 
   @parameterized.expand([
-    ("cruise", "fork_features_cruise", ["HyundaiStockLikeAcc", "RadarTracks", "StockCruiseButtonTiming", "StockCruiseButtons"]),
+    ("cruise", "fork_features_cruise", ["HyundaiStockLikeAcc", "ChillMode", "RadarTracks", "StockCruiseButtonTiming", "StockCruiseButtons"]),
     ("visuals", "fork_features_visuals", ["DrawRadarTracks", "RoundGauges"]),
   ], names=["panel_id", "section_id", "keys"])
   def test_items_in_section(self, schema, panel_id, section_id, keys):
@@ -279,6 +279,18 @@ class TestForkFeatureItems(OpenpilotTestCase):
       {"type": "capability", "field": "hyundai_alpha_long_available", "equals": True},
       {"type": "capability", "field": "hyundai_can_canfd_blended", "equals": True},
     ]
+
+  def test_chill_mode_gates(self, schema):
+    """Read at the drive start, with openpilot longitudinal; locked while the selector reads Stock Copy or Stock+Model."""
+    item = _find_item(schema, "ChillMode")
+    assert item is not None, "ChillMode not found"
+    assert item["enablement"] == [
+      {"type": "offroad_only"},
+      {"type": "capability", "field": "has_longitudinal_control", "equals": True},
+      {"type": "not", "condition": {"type": "any", "conditions": [{"type": "param", "key": "HyundaiStockLikeAcc", "equals": 1},
+                                                                 {"type": "param", "key": "HyundaiStockLikeAcc", "equals": 3}]}},
+    ]
+    assert "visibility" not in item
 
   def test_other_gates(self, schema):
     """StockCruiseButtons is read at the drive start; the round gauges exist only on the big screen."""

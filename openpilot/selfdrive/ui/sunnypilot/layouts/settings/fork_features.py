@@ -50,6 +50,18 @@ def stock_like_acc_blocker() -> str | None:
   return None
 
 
+def chill_mode_blocker() -> str | None:
+  """The first condition that locks Chill Mode: "onroad", "longitudinal" (not enabled), "controller" (the selector reads Stock Copy or
+  Stock+Model, whether or not that controller can run: the planner's rule, chill_mode_param). None: it can be changed."""
+  if not ui_state.is_offroad():
+    return "onroad"
+  if not ui_state.has_longitudinal_control:
+    return "longitudinal"
+  if stock_like_acc_button(ui_state.params) != 0:
+    return "controller"
+  return None
+
+
 class SectionHeader(Widget):
   def __init__(self, title: Callable[[], str]):
     super().__init__()
@@ -104,6 +116,13 @@ class ForkFeaturesLayout(Widget):
       button_width=320,
       callback=self._set_stock_like_acc,
       selected_index=self._stock_like_acc_mode(),
+    )
+
+    # Cruise: the planner without the driving model's own speed plan (all cars with openpilot long; read by plannerd at the drive start)
+    self._chill_mode_toggle = toggle_item_sp(
+      param="ChillMode",
+      title=lambda: tr("Chill Mode"),
+      description="",
     )
 
     # Cruise: how long the speed stalk is held before the 5 mph step (all cars; read by card)
@@ -198,6 +217,7 @@ class ForkFeaturesLayout(Widget):
     return [
       SectionHeader(lambda: tr("Cruise")),
       self._stock_like_acc_setting,
+      self._chill_mode_toggle,
       self._stock_button_timing_toggle,
       self._stock_cruise_buttons_toggle,
       SectionHeader(lambda: tr("Steering")),
@@ -253,9 +273,28 @@ class ForkFeaturesLayout(Widget):
     self._stock_like_acc_setting.show_description(True)
     self._stock_like_acc_setting.set_visible(stock_like_acc_available())
 
+  def _update_chill_mode(self):
+    chill_desc = tr("sunnypilot only follows the car ahead and holds the set speed, as before openpilot 1.0. It does not stop for red lights " +
+                    "or stop signs. At a standstill it starts by itself when the car ahead leaves or is no longer detected, also at a red " +
+                    "light. It does not slow down for curves (Smart Cruise Control still does, if it is on), or for traffic that it " +
+                    "does not detect as the car ahead. Stay ready to brake. Works with the cruise controller \"sunnypilot\". Off: the " +
+                    "standard behavior. A change applies at the next drive.")
+    blocker = chill_mode_blocker()
+    if blocker == "onroad":
+      chill_desc = tr("This feature is unavailable while the car is onroad.") + " " + chill_desc
+    elif blocker == "longitudinal":
+      chill_desc = tr("This feature is unavailable because sunnypilot Longitudinal Control (Alpha) is not enabled.") + " " + chill_desc
+    elif blocker == "controller":
+      chill_desc = tr("This feature is unavailable because the cruise controller is not \"sunnypilot\".") + " " + chill_desc
+    self._chill_mode_toggle.action_item.set_enabled(blocker is None)
+    self._chill_mode_toggle.action_item.set_state(self._params.get_bool("ChillMode"))  # follows the param (sunnylink can change it)
+    self._chill_mode_toggle.set_description(chill_desc)
+    self._chill_mode_toggle.show_description(True)
+
   def _update_state(self):
     super()._update_state()
     self._update_stock_like_acc()
+    self._update_chill_mode()
     self._stock_cruise_buttons_toggle.action_item.set_enabled(ui_state.is_offroad())  # read at the drive start
     self._send_fca_idle_toggle.action_item.set_enabled(ui_state.is_offroad())  # read at the drive start
     self._send_camera_motion_toggle.action_item.set_enabled(ui_state.is_offroad())  # read at the drive start

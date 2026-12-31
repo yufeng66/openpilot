@@ -19,6 +19,7 @@ from openpilot.selfdrive.controls.lib.drive_helpers import CONTROL_N, get_accel_
 from openpilot.selfdrive.car.cruise import V_CRUISE_MAX, V_CRUISE_UNSET
 from openpilot.common.swaglog import cloudlog
 
+from openpilot.sunnypilot.selfdrive.controls.lib.chill_mode import chill_mode_param, get_allow_throttle, get_max_accel
 from openpilot.sunnypilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlannerSP
 from openpilot.sunnypilot.selfdrive.controls.lib.nnlc.helpers import MOCK_MODEL_PATH
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_dep_helpers import build_speed_dep_bp
@@ -38,8 +39,8 @@ A_FORCE_DECEL_MIN = -1.2  # unresponsive driver, soft disable
 CONTROL_N_T_IDX = ModelConstants.T_IDXS[:CONTROL_N]
 
 
-def get_cruise_accel(v_cruise, v_ego, a_cruise_prev, a_target_prev, dt, a_min=A_CRUISE_MIN):
-  target_accel = np.clip(v_cruise - v_ego, a_min, ACCEL_MAX)
+def get_cruise_accel(v_cruise, v_ego, a_cruise_prev, a_target_prev, dt, a_min=A_CRUISE_MIN, a_max=ACCEL_MAX):
+  target_accel = np.clip(v_cruise - v_ego, a_min, a_max)  # (a_max wins when it is below a_min)
   j_cruise = np.interp(v_ego, J_CRUISE_BP, J_CRUISE_VALS)
   target_accel = float(np.clip(target_accel, min(a_cruise_prev, a_target_prev) - j_cruise * dt, a_cruise_prev + j_cruise * dt))
 
@@ -86,6 +87,12 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
       if switches.glide:  # the glide before a planned slowdown
         self.glide = StockAccGlide(dt)
     self.release_removed = 0.0  # m/s^2: what the hold and the glide took off the last request (the planner's state goes on without them)
+    # Chill Mode (fork param ChillMode, read once, at start): no candidate from the driving model, only the lead optimizer and the cruise law with
+    # the acceleration limits it had in that mode. Only while the cruise controller selector reads "sunnypilot" (chill_mode_param)
+    self.chill = bool(CP.openpilotLongitudinalControl and chill_mode_param() and not self.stock_like_acc)
+    self.allow_throttle = True
+    if self.chill:
+      cloudlog.warning("chill mode on: the plan follows the car ahead and the set speed only")
     self.mpc = LongitudinalMpc(dt=dt)
     LongitudinalPlannerSP.__init__(self, self.CP, CP_SP, self.mpc)
     self.fcw = False
@@ -229,7 +236,11 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     output_a_target_e2e = sm['modelV2'].action.desiredAcceleration + curve_offset
     output_should_stop_e2e = sm['modelV2'].action.shouldStop
 
-    self.a_cruise = get_cruise_accel(v_cruise, self.v_desired_filter.x, self.a_cruise, prev_output_a_target, self.dt, a_cruise_min)
+    a_cruise_max = ACCEL_MAX
+    if self.chill:
+      self.allow_throttle = get_allow_throttle(sm)
+      a_cruise_max = get_max_accel(sm, self.CP, self.allow_throttle)
+    self.a_cruise = get_cruise_accel(v_cruise, self.v_desired_filter.x, self.a_cruise, prev_output_a_target, self.dt, a_cruise_min, a_cruise_max)
     cruise_should_stop = should_stop(v_ego, self.a_cruise)
 
     pred_lat = math.nan
@@ -258,6 +269,8 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     candidate_cruise = (self.a_cruise, LongitudinalPlanSource.cruise, cruise_should_stop)
     candidate_e2e = (output_a_target_e2e, LongitudinalPlanSource.e2e, output_should_stop_e2e)
     candidates = [candidate_mpc, candidate_cruise, candidate_e2e]
+    if self.chill:  # the driving model's request and its stop do not count
+      candidates = [candidate_mpc, candidate_cruise]
     if self.stock_like_acc_model:
       # Stock+Model: the cruise law toward the set speed (v_cruise is 0 under a forced slow-down, so it brakes then); the model's candidate
       # joins only while the gate is open. The model's shouldStop counts only then too; the cruise law's own stop only under a forced slow-down
@@ -344,6 +357,8 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     longitudinalPlan.aTarget = float(self.output_a_target)
     longitudinalPlan.shouldStop = bool(self.output_should_stop)
     longitudinalPlan.allowBrake = True
+    if self.chill:
+      longitudinalPlan.allowThrottle = self.allow_throttle
 
     pm.send('longitudinalPlan', plan_send)
 
