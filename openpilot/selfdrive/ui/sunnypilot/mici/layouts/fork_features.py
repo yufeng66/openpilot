@@ -47,6 +47,22 @@ class ForkFeaturesLayoutMici(NavScroller):
     self._stock_cruise_buttons = BigParamControl("cruise buttons like the car", "StockCruiseButtons")
     self._stock_cruise_buttons.set_enabled(lambda: ui_state.is_offroad())  # read at the drive start
 
+    # Test: two frames of the switched-off driving unit that the front camera misses, read at the drive start
+    self._send_fca_idle = BigParamControl("break alarm test: collision message", "HyundaiSendFcaIdle",
+                                          description="Test for the \"consider taking a break\" alarm that does not end (Kia Telluride).\n" +
+                                                      "With openpilot longitudinal control, openpilot sends the idle front collision message of " +
+                                                      "the car's switched-off driving unit. The front camera can then leave its fault state.\n" +
+                                                      "Automatic emergency braking stays off, even if the dash no longer shows a warning for it.\n" +
+                                                      "On a Palisade this can bring the break alarm back more often.\n" +
+                                                      "A change applies at the next drive.")
+    self._send_fca_idle.set_enabled(lambda: ui_state.is_offroad())
+    self._send_camera_motion = BigParamControl("break alarm test: motion message", "HyundaiSendCameraMotion",
+                                               description="Test for the \"consider taking a break\" alarm that does not end (Kia Telluride).\n" +
+                                                           "With openpilot longitudinal control, openpilot sends the car's motion message also to " +
+                                                           "the front camera, as the car's own driving unit does.\n" +
+                                                           "A change applies at the next drive.")
+    self._send_camera_motion.set_enabled(lambda: ui_state.is_offroad())
+
     self._scroller.add_widgets([
       self._stock_like_acc,
       self._stock_like_acc_note,
@@ -54,6 +70,8 @@ class ForkFeaturesLayoutMici(NavScroller):
       self._stock_cruise_buttons,
       self._radar_tracks,
       self._draw_radar_tracks,
+      self._send_fca_idle,
+      self._send_camera_motion,
     ])
 
     ui_state.add_engaged_transition_callback(self._update_toggles)
@@ -88,3 +106,5 @@ class ForkFeaturesLayoutMici(NavScroller):
     self._stock_cruise_buttons.refresh()
     self._radar_tracks._load_value()
     self._draw_radar_tracks.refresh()
+    self._send_fca_idle.refresh()
+    self._send_camera_motion.refresh()

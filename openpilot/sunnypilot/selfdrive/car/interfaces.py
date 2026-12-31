@@ -115,6 +115,8 @@ def initialize_params(params) -> list[dict[str, Any]]:
     "HyundaiRadarRadiusSmoothing",  # fork (pal23sp): turn radius for the front radar from a low-passed yaw rate (blended car under openpilot longitudinal)
     "HyundaiClusterSideCars",  # fork (pal23sp): the cars in the neighbor lanes for the cluster, display only (with the stock-like cruise)
     "RoundGauges",  # fork (pal23sp): the engine speed for the round gauges on the driving screen, display only (2023 Palisade)
+    "HyundaiSendFcaIdle",  # fork (pal23sp), test: the muted driving unit's idle collision frame 0x38d (blended car under openpilot longitudinal)
+    "HyundaiSendCameraMotion",  # fork (pal23sp), test: the motion frame 0x51 also to the front camera (blended car under openpilot longitudinal)
   ])
   # the live tune belongs to Stock+Model (mode 3) only: Stock Copy (mode 1) never gets it
   if int(params.get("HyundaiStockLikeAcc", return_default=True) or 0) == 3:

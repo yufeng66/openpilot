@@ -176,6 +176,25 @@ class ForkFeaturesLayout(Widget):
                              "appears from the next drive when you switch this on while driving."),
     )
 
+    # Test: two frames of the switched-off driving unit that the front camera misses (blended Hyundai under openpilot long; read by card at the
+    # drive start)
+    self._send_fca_idle_toggle = toggle_item_sp(
+      param="HyundaiSendFcaIdle",
+      title=lambda: tr("Break alarm test: collision message"),
+      description=lambda: tr("Test for the 'Consider taking a break' alarm that does not end (Kia Telluride). With openpilot longitudinal " +
+                             "control, openpilot sends the idle front collision message (0x38d) of the car's switched-off driving unit, so " +
+                             "that the front camera can leave its fault state. Automatic emergency braking stays OFF, as always with " +
+                             "openpilot longitudinal control, even if the dash no longer shows a warning for it. On a Palisade this can " +
+                             "bring the break alarm back more often. A change applies at the next drive."),
+    )
+    self._send_camera_motion_toggle = toggle_item_sp(
+      param="HyundaiSendCameraMotion",
+      title=lambda: tr("Break alarm test: motion message to the camera"),
+      description=lambda: tr("Test for the 'Consider taking a break' alarm that does not end (Kia Telluride). With openpilot longitudinal " +
+                             "control, openpilot sends the car's motion message (0x51) also to the front camera, as the car's own driving " +
+                             "unit does. A change applies at the next drive."),
+    )
+
     return [
       SectionHeader(lambda: tr("Cruise")),
       self._stock_like_acc_setting,
@@ -192,6 +211,9 @@ class ForkFeaturesLayout(Widget):
       self._draw_radar_tracks_toggle,
       SectionHeader(lambda: tr("Display")),
       self._round_gauges_toggle,
+      SectionHeader(lambda: tr("Test")),
+      self._send_fca_idle_toggle,
+      self._send_camera_motion_toggle,
     ]
 
   def _torque_learner_available(self) -> bool:
@@ -235,6 +257,8 @@ class ForkFeaturesLayout(Widget):
     super()._update_state()
     self._update_stock_like_acc()
     self._stock_cruise_buttons_toggle.action_item.set_enabled(ui_state.is_offroad())  # read at the drive start
+    self._send_fca_idle_toggle.action_item.set_enabled(ui_state.is_offroad())  # read at the drive start
+    self._send_camera_motion_toggle.action_item.set_enabled(ui_state.is_offroad())  # read at the drive start
     learner_available = self._torque_learner_available()
     speed_dep_on = self._params.get_bool("SpeedDependentTorqueToggle")
     # displayed state follows the params (ui_state clears them when a prerequisite turns off)
@@ -265,4 +289,6 @@ class ForkFeaturesLayout(Widget):
     self._moment_learner_toggle.action_item.set_state(self._params.get_bool("SpeedDependentTorqueMomentToggle"))
     self._draw_radar_tracks_toggle.action_item.set_state(self._params.get_bool("DrawRadarTracks"))
     self._round_gauges_toggle.action_item.set_state(self._params.get_bool("RoundGauges"))
+    self._send_fca_idle_toggle.action_item.set_state(self._params.get_bool("HyundaiSendFcaIdle"))
+    self._send_camera_motion_toggle.action_item.set_state(self._params.get_bool("HyundaiSendCameraMotion"))
     self._radar_tracks_setting.action_item.set_selected_button(self._params.get("RadarTracks", return_default=True))
