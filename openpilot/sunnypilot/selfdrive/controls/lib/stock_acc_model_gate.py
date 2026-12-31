@@ -43,8 +43,13 @@ car that moves off while this gate still holds the stop (opendbc, law.py CopyGo)
 was sent was at most GO_SENT_A in this stop and is above it now, without the accelerator, and the planner has a lead nearer than GO_MAX_D too. The gate
 then lets go of the stop at once and a go latch runs. During the latch the stop triggers (shouldStop, a stop plan) count only while the model's own
 request is at or below GO_VETO_A: its hesitation does not stop the car, its clear brake does. The latch ends above GO_END_V, after GO_LATCH_S, on the
-accelerator, on a reset, when the planner's lead is gone for GO_LEAD_LOST_S, and when a clear brake of the model holds the gate open: from then on
-the stop is held by the normal rules, also when the request gets lighter near the halt. The triggers deep, curve and curve drop do not know the latch.
+accelerator, on a reset, when the planner's lead is gone for GO_LEAD_LOST_S, and when a clear brake of the model holds the gate open.
+The stop is handed back when the latch ends and the model still shows the stop (what keeps an open gate open: shouldStop, or a stop plan without a go):
+on a clear brake, when the lead is gone, and after GO_LATCH_S at or below GO_END_V. The gate then opens in that frame by the trigger stop, at any speed
+and without the wait of OPEN_S (the closed gate alone would not see a stop between 0.3 m/s and STOP_OPEN_V, or one with a light request). From then on the
+normal rules hold the stop, also when the request gets lighter near the halt, and there is no new latch before LongControl stops the car with a sent
+request of at most GO_SENT_A again. There is no hand-back above GO_END_V (the start succeeded), on the accelerator or on a reset: the normal opening
+rules apply. A gate that another trigger holds open in that frame just stays open. The triggers deep, curve and curve drop do not know the latch.
 
 Known behaviour: GO_A (+0.1 m/s^2, the gate lets go of a stop) is above the tuned law's own restart request (RESTART_A 0.05). While the gate is
 open at standstill the request is therefore 0.05 to 0.1, so a gentle creep that the model asks for is possible.
@@ -149,20 +154,25 @@ class StockAccModelGate:
                      "seconds_on": round((round(GO_LATCH_S / self.dt) - self._go_left) * self.dt, 2)})
     self._go_left = 0
 
-  def _go(self, v: float, a_model: float) -> bool:
-    """the go latch, once per update(): True = it runs and the model does not brake clearly (the stop triggers do not count)"""
+  def _go(self, v: float, a_model: float, stop: bool) -> tuple[bool, bool]:
+    """the go latch, once per update(). stop: the model shows a stop (shouldStop or a stop plan). Returns: the latch runs and the model does not brake
+    clearly (the stop triggers do not count); the stop is handed back in this frame (a closed gate opens)"""
+    back = False
     if self._go_left:
       self._go_left -= 1
       self._no_lead = 0 if self._lead else self._no_lead + 1
       if v > GO_END_V or not self._go_left or self._no_lead * self.dt >= GO_LEAD_LOST_S:
         self._go_left += 1  # (for the time in the log)
+        back = stop and not v > GO_END_V  # the lead is gone or the time is over
         self._end_go("speed" if v > GO_END_V else "no lead" if self._no_lead else "time", v)
+      else:
+        back = stop and a_model <= GO_VETO_A
     elif self._car_goes and a_model > GO_VETO_A:
       self._go_left = round(GO_LATCH_S / self.dt)
       self._no_lead = 0
       self._since_keep = self._hold_now = 0  # the gate lets go in this frame, if only a stop keeps it open
       cloudlog.info({"event": "stock-like cruise go latch", "on": True, "v_ego": round(v, 2), "a_model": round(float(a_model), 2)})
-    return self._go_left > 0 and a_model > GO_VETO_A
+    return self._go_left > 0 and a_model > GO_VETO_A, back
 
   @staticmethod
   def plan_min(plan_v) -> float:
@@ -187,8 +197,13 @@ class StockAccModelGate:
     # brakes: that is not a go. It counts as one only when the car no longer brakes (a_ego >= GO_A_EGO_MIN)
     go = a_model > GO_A and not (v < STOP_KEEP_V and a_ego < GO_A_EGO_MIN)
     plan_stop = math.isfinite(low) and low < STOP_KEEP_V and not go
-    if self.copy_go and self._go(v, a_model):
-      stop = plan_stop = False
+    back = False
+    if self.copy_go:
+      latch, back = self._go(v, a_model, stop or plan_stop)
+      if latch:
+        stop = plan_stop = False
+      if back and not self.on:
+        self._held = False  # the same start gives no new latch
 
     stop_open = plan_stop and v >= STOP_OPEN_V and a_model < STOP_OPEN_A
     # curve drop: a smaller drop than deep together with a curve that the model's path predicts (pred_lat, see pred_lat_accel)
@@ -199,12 +214,12 @@ class StockAccModelGate:
       # _count: the triggers without curve drop (the gate as it was), _count_any: with it. Without curve drop they are equal
       self._count = self._count + 1 if (deep_open or curve_open or stop_open) else 0
       self._count_any = self._count_any + 1 if (deep_open or curve_open or stop_open or cd_open) else 0
-      if stop or self._count_any >= self.open_n:
+      if stop or back or self._count_any >= self.open_n:
         self.on = True
-        self.trigger = 'stop' if stop else 'deep' if deep_open else 'curve' if curve_open else 'plan stop' if stop_open else 'curve drop'
+        self.trigger = 'stop' if stop or back else 'deep' if deep_open else 'curve' if curve_open else 'plan stop' if stop_open else 'curve drop'
         # the curve drop opened it early: without it the gate would still be closed (see update while open)
         # (_count is kept: while early, the other triggers go on counting from here, as the closed gate without curve drop would)
-        self._early = not (stop or self._count >= self.open_n)
+        self._early = not (stop or back or self._count >= self.open_n)
         self._restart = False
         self._since_keep = 0
         self._hold_now = self.hold_n if (deep_open or curve_open or stop_open or cd_open) else self.stop_hold_n

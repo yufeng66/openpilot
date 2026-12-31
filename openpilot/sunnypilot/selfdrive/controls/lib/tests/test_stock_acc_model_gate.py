@@ -640,8 +640,8 @@ class TestCopyGo(unittest.TestCase):
     self.frames(g, 1)
     kw = {'a_sent': 0.6, 'stopping': False, 'v': 1.0, 'stop': False}
     self.assertFalse(any(self.frames(g, 20, a_model=-0.29, **kw)))
-    self.assertEqual(self.frames(g, 6, a_model=-0.6, **kw).index(True), g.open_n - 1)
-    self.assertEqual(g.trigger, "plan stop")
+    self.assertEqual(self.frames(g, 6, a_model=-0.6, **kw), [True] * 6)  # at once
+    self.assertEqual((g.trigger, g._go_left), ("stop", 0))
     # the request gets lighter near the halt: the stop is held by the normal rules
     self.assertTrue(all(self.frames(g, 100, a_model=-0.1, a_sent=-0.1, stopping=False, v=0.4)))
     self.assertTrue(all(self.frames(g, 100, a_model=-0.03, a_sent=0.0, v=0.0)))
@@ -650,6 +650,56 @@ class TestCopyGo(unittest.TestCase):
     self.frames(g, 1)
     self.assertFalse(self.frames(g, 1, a_model=-0.29, v=0.2)[0])
     self.assertTrue(self.frames(g, 1, a_model=-0.3, v=0.2)[0])
+
+  def test_the_stop_is_handed_back(self):
+    """a stop plan that only had to keep the gate open before the start does not have to open it again by the opening rules"""
+    n, lost = round(G.GO_LATCH_S / G.DT), round(G.GO_LEAD_LOST_S / G.DT)
+    for name, k, kw in (("clear brake between shouldStop and STOP_OPEN_V", 20, {'a_model': -0.3}), ("lead gone", 20 + lost - 1, {'lead': False}),
+                        ("time", n - 1, {})):
+      for v in (0.35, 0.45, 0.55, 1.4):
+        g = self.gate()
+        self.frames(g, 1)
+        run = {'a_sent': 0.6, 'stopping': False, 'v': v, 'stop': False}
+        out = self.frames(g, 20, **run) + self.frames(g, n - 20, **{**run, **kw})
+        self.assertEqual(out.index(True), k, name)
+        self.assertTrue(all(out[k:]), name)
+        self.assertEqual((g.trigger, g._go_left), ("stop", 0), name)
+        self.assertEqual(g.onset(-0.6, 0.5), -0.6)  # as for every opening by a stop
+        self.assertTrue(all(self.frames(g, 100, **run)))  # the normal rules hold it with a light request
+        self.assertFalse(all(self.frames(g, 100, **{**run, 'a_model': 0.2})))  # ... and let go when the model goes
+
+  def test_no_hand_back(self):
+    n, lost = round(G.GO_LATCH_S / G.DT), round(G.GO_LEAD_LOST_S / G.DT)
+    run = {'a_sent': 0.6, 'stopping': False, 'v': 0.5, 'stop': False}
+    fast = {'v': 2.05, 'plan': [2.05] * 10 + [0.4] * 23}  # a stop plan, not a deep one
+    for name, kw in (("speed", fast), ("gas", {'gas': True}),
+                     ("no stop plan", {'plan': flat_plan(0.6), 'a_model': -0.6}), ("no stop plan, lead gone", {'plan': flat_plan(0.6), 'lead': False}),
+                     ("the model goes, lead gone", {'a_model': 0.11, 'lead': False}), ("above -0.3", {'a_model': -0.29}), ("lead short gone", {})):
+      g = self.gate()
+      self.frames(g, 1)
+      out = self.frames(g, lost - 1, **{**run, 'lead': name != "lead short gone"}) + self.frames(g, lost + 5, **{**run, **kw})
+      self.assertFalse(any(out), name)
+    g = self.gate()
+    self.frames(g, 1)
+    self.assertEqual(self.frames(g, 9, **{**run, **fast, 'a_model': -0.3}).index(True), g.open_n - 1)  # above GO_END_V a clear brake opens it as always
+    self.assertEqual(g.trigger, "plan stop")
+    g = StockAccModelGate(copy_go=True)  # without a latch the opening rules are as they were
+    self.assertFalse(any(self.frames(g, 2 * n, a_sent=0.0, stopping=False, stop=False, v=0.5, a_model=-0.6)))
+
+  def test_no_new_latch_from_the_same_start(self):
+    g = self.gate()
+    self.frames(g, 1)
+    self.assertTrue(self.frames(g, 1, a_model=-0.3)[0])  # LongControl did not leave its stopping state yet and the sent request is still a start
+    self.assertTrue(all(self.frames(g, 50, a_model=-0.03)))
+    self.assertEqual(self.frames(g, 1, a_sent=0.0) + self.frames(g, 1), [True, False])  # held again, then the next start
+
+  def test_a_gate_that_a_curve_holds_open_stays_as_it_is(self):
+    g = StockAccModelGate(copy_go=True)
+    self.frames(g, 20, a_sent=0.0, curve=-0.2)
+    self.frames(g, 5, curve=-0.2)
+    was = (g.trigger, g._on_frames)
+    self.assertTrue(all(self.frames(g, 5, curve=-0.2, a_model=-0.3)))
+    self.assertEqual((g.trigger, g._on_frames, g._go_left), (was[0], was[1] + 5, 0))
 
   def test_no_latch(self):
     sent = float(np.float32(0.05))  # carOutput has 32-bit floats: this is a little above 0.05
