@@ -1254,5 +1254,78 @@ class TestCopyGo(unittest.TestCase):
     self.assertTrue([self.frame(0.3, force_decel=True, v_ego=0.2) for _ in range(40)][-1])
 
 
+def make_sm_sent(**kw):
+  sm = make_sm(**kw)
+  sm.alive, sm.valid['carOutput'] = {'carOutput': True}, True
+  return sm
+
+
+class TestPlanDrop(unittest.TestCase):
+  """the live tune key plan_drop in the planner"""
+
+  @staticmethod
+  def run_drop(tune, n, drop=3.0, sent=0.1, fresh=True, v=16.0, curve_offset=0.0, a_e2e=-0.5):
+    with mock.patch.object(lp, 'Params') as P:
+      P.return_value.get.return_value = json.dumps({'curve_speed': False, **tune})
+      p = planner(3)
+    p.v_desired_filter.x = v
+    p.curve_speed.update = lambda *a: curve_offset
+    out = []
+    for _ in range(n):
+      sm = make_sm(v_ego=v, a_e2e=a_e2e, plan_v=[v] * 10 + [v - drop] * (ModelConstants.IDX_N - 10))
+      sm['carOutput'].actuatorsOutput.accel = sent
+      sm.alive = {'carOutput': fresh}
+      sm.valid['carOutput'] = True
+      p.update(sm)
+      out.append(float(p.output_a_target))
+    return p, out
+
+  def test_the_switch(self):
+    p, out = self.run_drop({}, 60)
+    self.assertEqual((p.model_gate.plan_drop, p.model_gate.on), (False, False))
+    q, out_q = self.run_drop({'plan_drop': True}, 60)
+    self.assertEqual((q.model_gate.plan_drop, q.model_gate.trigger, q.mpc.source), (True, 'plan drop', Source.e2e))
+    self.assertEqual(out[:4], out_q[:4])
+    np.testing.assert_allclose(out_q[4:7], [0.1, 0.07, 0.04], atol=1e-6)  # from the sent request, 0.6 m/s^2 in 1 s
+    self.assertAlmostEqual(out_q[-1], -0.5, places=6)
+    self.assertAlmostEqual(self.run_drop({'plan_drop': True}, 5, fresh=False)[1][-1], out[4], places=6)  # carOutput not alive: the cruise law's request
+
+  def test_the_curve_offset_has_no_part(self):
+    self.assertAlmostEqual(self.run_drop({'plan_drop': True}, 60, curve_offset=-0.4)[1][-1], -0.5, places=6)
+    self.assertEqual(self.run_drop({'plan_drop': True}, 60, drop=0.0, curve_offset=-0.4)[0].model_gate.on, False)
+    self.assertLess(self.run_drop({}, 60, drop=0.0, curve_offset=-0.4)[1][-1], -0.85)  # every other tune: as it was
+
+  def test_the_glide_starts_on_deep_only(self):
+    p, _ = self.run_drop({'plan_drop': True}, 60)
+    self.assertFalse(p.glide.active)
+    p, _ = self.run_drop({'plan_drop': True}, 60, drop=8.0)
+    self.assertEqual((p.model_gate.trigger, p.glide.active), ('deep', True))
+
+  def test_the_speed_that_it_took_counts_in_the_arming_of_the_stop_rule(self):
+    g = TestGlide()
+    real = make_sm
+
+    def sm_sent(**kw):
+      sm = real(**kw)
+      sm['carOutput'].actuatorsOutput.accel, sm.alive, sm.valid['carOutput'] = kw['a_ego'], {'carOutput': True}, True
+      return sm
+    kw = {'v0': 8.5, 'v_low': 5.27, 'a_model': -0.3, 'late': 20.0, 'xs': 100.0}
+    tune = '{"curve_drop": false, "curve_speed": false, "plan_drop": %s}'
+    with mock.patch.object(sys.modules[__name__], 'make_sm', sm_sent):
+      self.assertTrue(g.approach(tune % 'false', **kw)[0])
+      stopped, armed, _ = g.approach(tune % 'true', **kw)
+      self.assertTrue(stopped and armed < 6.0)
+      with mock.patch.object(G.StockAccModelGate, '_count_short', lambda *a: None):
+        self.assertEqual(g.approach(tune % 'true', **kw)[:2], (False, None))  # (without it the stop is lost)
+
+  def test_the_allowance_has_the_glides_limit(self):
+    for plan_drop, glide, gate, want in ((True, 1.5, 1.0, 2.0), (True, 0.5, 1.0, 1.5), (True, 0.0, 9.0, 2.0), (False, 1.3, 0.0, 1.3)):
+      p, _ = self.run_drop({'plan_drop': plan_drop}, 1)
+      p.glide.short, p.model_gate._work = glide, ((16.0 + gate) ** 2 - 16.0 ** 2) / 2  # (the gate counts again in the frame)
+      with mock.patch.object(p.stop_rule, 'update', wraps=p.stop_rule.update) as u:
+        p.update(make_sm_sent(v_ego=16.0))
+      self.assertAlmostEqual(u.call_args.args[8], want, places=6)
+
+
 if __name__ == "__main__":
   unittest.main()

@@ -23,7 +23,7 @@ from openpilot.sunnypilot.selfdrive.controls.lib.longitudinal_planner import Lon
 from openpilot.sunnypilot.selfdrive.controls.lib.nnlc.helpers import MOCK_MODEL_PATH
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_dep_helpers import build_speed_dep_bp
 from openpilot.sunnypilot.selfdrive.controls.lib.stock_acc_curve_speed import StockAccCurveSpeed
-from openpilot.sunnypilot.selfdrive.controls.lib.stock_acc_glide import StockAccGlide
+from openpilot.sunnypilot.selfdrive.controls.lib.stock_acc_glide import SHORT_MAX, StockAccGlide
 from openpilot.sunnypilot.selfdrive.controls.lib.stock_acc_model_gate import StockAccModelGate, pred_lat_accel
 from openpilot.sunnypilot.selfdrive.controls.lib.stock_acc_stop_target import StockAccStopTarget
 from openpilot.sunnypilot.selfdrive.controls.lib.stock_acc_urgency import StockAccUrgency, StockAccUrgentRelease, lower_request
@@ -65,9 +65,11 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     self.glide: StockAccGlide | None = None
     if self.stock_like_acc_model:
       switches = self._tune_switches()
-      self.model_gate = StockAccModelGate(dt, curve_drop=switches.curve_drop, copy_go=switches.copy_go)
+      self.model_gate = StockAccModelGate(dt, curve_drop=switches.curve_drop, copy_go=switches.copy_go, plan_drop=switches.plan_drop)
       if switches.copy_go:
         cloudlog.warning("stock-like cruise: copy_go on")
+      if switches.plan_drop:
+        cloudlog.warning("stock-like cruise: plan_drop on")
       if switches.urgent:
         self.urgent_rule = StockAccUrgency()
         if switches.urgent_release:  # the hold and the slow rise after urgent braking
@@ -123,6 +125,11 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     lead = sm['radarState'].leadOne
     self.model_gate.watch_car(sm['controlsState'].longControlState == LongCtrlState.stopping, sm['carOutput'].actuatorsOutput.accel if fresh else math.nan,
                               bool(sm['carControl'].cruiseControl.override or sm['carState'].gasPressed), lead.present, lead.dRel)
+
+  def _watch_sent(self, sm) -> None:
+    """plan_drop: shows the model gate the request that the car controller sent last (carOutput): its hand-over to the model's request starts there"""
+    fresh = sm.alive['carOutput'] and sm.valid['carOutput']
+    self.model_gate.watch_sent(sm['carOutput'].actuatorsOutput.accel if fresh else math.nan)
 
   def _update_steer_table(self, sm) -> None:
     """hands the learned lateral acceleration factor by speed to the curve speed rule, built as the steering controller builds its table
@@ -226,12 +233,15 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
 
     pred_lat = math.nan
     if self.model_gate is not None:
-      # Stock+Model: no accel boost on the model's request (the curve offset stays). The gate's curve drop trigger reads the lateral
+      # Stock+Model: no accel boost on the model's request (the curve offset stays, but not with plan_drop). The gate's curve drop trigger reads the lateral
       # acceleration that the model's path predicts (CurveSpeed's formula, its own copy: it works also when Smart Cruise Control Vision
       # replaces CurveSpeed and the curve offset is always 0)
       pred_lat = pred_lat_accel(sm['modelV2'], sm['vehicleParameters'].roll)
       if self.model_gate.copy_go:
         self._watch_car_go(sm)
+      if self.model_gate.plan_drop:  # the model's own request, without the curve offset
+        self._watch_sent(sm)
+        output_a_target_e2e = sm['modelV2'].action.desiredAcceleration
       model_gate_on = not reset_state and self.model_gate.update(v_ego, sm['modelV2'].velocity.x, output_should_stop_e2e, curve_offset,
                                                                   output_a_target_e2e, sm['carState'].aEgo, pred_lat)
       # gentle onset: when the gate opens the model's request starts at this planner's own request and falls to the model's at a limited
@@ -263,7 +273,8 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
       lead = sm['radarState'].leadOne
       st = self.stop_rule.update(v_ego, sm['modelV2'].position.x, sm['modelV2'].velocity.x, lead.present, lead.dRel, output_a_target,
                                  bool(output_should_stop_e2e and model_gate_on), bool(sm['carControl'].cruiseControl.override or sm['carState'].gasPressed),
-                                 self.glide.short if self.glide is not None else 0.0)  # (of the last frame: how much slower the glide made the car)
+                                 # how much slower the car is because of the glide (of the last frame) and of the gate's trigger 'plan drop'
+                                 min((self.glide.short if self.glide is not None else 0.0) + self.model_gate.short, SHORT_MAX))
       if st.a_req < output_a_target:
         output_a_target = st.a_req
       if st.should_stop:
@@ -298,8 +309,9 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
       # Stock+Model, the glide before a planned slowdown: the last minimum, kept aside like the hold (no rule above sees its request)
       lead = sm['radarState'].leadOne
       a_base = float(np.clip(min(output_a_target, held), ACCEL_MIN, ACCEL_MAX))
-      glide = self.glide.update(v_ego, model_gate_on, self.model_gate.trigger, sm['modelV2'].velocity.x, lead.present, lead.dRel, a_base,
-                                bool(sm['carControl'].cruiseControl.override or sm['carState'].gasPressed))
+      # (the gate's state without the trigger 'plan drop': an opening by it is no start, and it does not use up the glide of a later deep plan)
+      glide = self.glide.update(v_ego, model_gate_on and self.model_gate.base_on, self.model_gate.trigger, sm['modelV2'].velocity.x,
+                                lead.present, lead.dRel, a_base, bool(sm['carControl'].cruiseControl.override or sm['carState'].gasPressed))
     self.output_a_target = np.clip(min(output_a_target, held, glide), ACCEL_MIN, ACCEL_MAX)
 
     # the speed state follows the request without the hold and the glide (a_prev is without them too): with them in it, the cruise law would ask

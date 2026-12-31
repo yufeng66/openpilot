@@ -731,5 +731,255 @@ class TestCopyGo(unittest.TestCase):
       self.assertEqual(a.update(v, plan, stop, 0.0, a_model, 0.0), b.update(v, plan, stop, 0.0, a_model, 0.0))
 
 
+class TestPlanDrop(unittest.TestCase):
+  """the plan drop mode (live tune key plan_drop): the trigger, its times, both hand-overs, and never less braking than the gate without it"""
+  V = 20.0
+
+  @staticmethod
+  def frames(gate, n, drop, a_model=-0.6, a_start=0.5, v=V, sent=math.nan, stop=False, curve=0.0, pred=0.0):
+    """n frames -> [(open, trigger, the model's candidate)]"""
+    out = []
+    for _ in range(n):
+      gate.watch_sent(sent)
+      on = gate.update(v, cd_plan(v, drop), stop, curve, a_model, 0.0, pred)
+      out.append((on, gate.trigger if on else '', gate.onset(a_model, a_start)))
+    return out
+
+  def gate(self, n=100, **kw):
+    """a gate that the plan drop holds open since n frames"""
+    g = StockAccModelGate(plan_drop=True)
+    self.frames(g, g.open_n + n, 3.0, **kw)
+    self.assertEqual((g.on, g.trigger, g.base_on), (True, 'plan drop', False))
+    return g
+
+  def test_it_opens_above_5_mph_after_open_s(self):
+    g = StockAccModelGate(plan_drop=True)
+    self.assertFalse(any(o[0] for o in self.frames(g, 200, 2.2)))
+    self.assertEqual([o[1] for o in self.frames(g, 5, 2.27)], [''] * 4 + ['plan drop'])
+    self.assertFalse(any(o[0] for o in self.frames(StockAccModelGate(), 200, 3.0)))  # the switch off
+    g = StockAccModelGate(plan_drop=True)
+    for k in range(100):  # one frame without the drop restarts the count
+      self.assertFalse(self.frames(g, 1, 3.0 if k % 5 else 0.0)[0][0])
+
+  def test_the_speed_floor(self):
+    floor = G.PLAN_DROP_ABS / G.OPEN_FRAC
+    self.assertAlmostEqual(floor, 6.386, places=3)
+    for v, drop, name in ((floor - 0.1, 2.199, ''), (floor - 0.1, 2.201, 'deep'), (6.0, 3.0, 'deep'),
+                          (floor + 0.01, 2.234, ''), (floor + 0.01, 2.237, 'plan drop')):
+      self.assertEqual(self.frames(StockAccModelGate(plan_drop=True), 20, drop, v=v)[-1][1], name, (v, drop))
+    g = self.gate()  # below the floor the plan drop's keep condition does not count (1.45 is below deep's keep margin of 1.5)
+    self.frames(g, g.hold_n + 1, 1.45, v=6.0)
+    self.assertEqual(g._release, 1)
+
+  def test_keep_and_hold(self):
+    g = self.gate()
+    self.assertTrue(all(o[0] and not g._release for o in self.frames(g, 200, 1.36)))  # 60 % of 5 mph = 1.341
+    self.frames(g, g.hold_n, 1.32)
+    self.assertEqual(g._release, 0)
+    self.frames(g, 1, 1.32)
+    self.assertEqual(g._release, 1)
+
+  def test_the_least_time_open(self):
+    g = StockAccModelGate(plan_drop=True)
+    self.frames(g, g.open_n, 3.0)
+    self.frames(g, 59, 0.0)
+    self.assertEqual((g.on, g._release), (True, 0))
+    self.frames(g, 1, 0.0)
+    self.assertEqual(g._release, 1)  # 3.0 s after the opening
+
+  def test_the_lockout_is_for_the_plan_drop_alone(self):
+    def left():  # the release has just begun
+      g = self.gate()
+      while not g._release:
+        self.frames(g, 1, 0.0)
+      return g
+    g = left()
+    out = [o[1] for o in self.frames(g, 80, 3.0)]
+    self.assertEqual(out.index(''), 22)  # the release from -0.6 to 0.5 at 1.0 m/s^3: about 1.1 s, then closed although the drop is there
+    self.assertEqual(out.index('plan drop', 22), 59 + g.open_n - 1)  # 3.0 s after the start of the release it counts again
+    for kw, name, n in (({'drop': 8.0}, 'deep', 5), ({'drop': 20.0, 'a_model': -0.8}, 'deep', 5), ({'drop': 0.0, 'stop': True}, 'stop', 1)):
+      for wait in (5, 40):  # in the release, and closed
+        g = left()
+        self.frames(g, wait, 0.0)
+        self.assertEqual([o[1] for o in self.frames(g, n, **kw)][-2:], (['plan drop' if wait == 5 else ''] * (n - 1) + [name])[-2:], (name, wait))
+    g = StockAccModelGate(plan_drop=True)  # after any other close too
+    self.frames(g, 5, 8.0)
+    while g.on:
+      self.frames(g, 1, 0.0)
+    self.assertEqual([o[1] for o in self.frames(g, 80, 3.0)].index('plan drop'), 59 + g.open_n - 1)
+
+  def test_the_fall_to_the_models_request(self):
+    # (model, planner's own, sent) -> (start, rate)
+    for a_model, a_start, sent, start, rate in ((-0.6, 0.5, math.nan, 0.5, 1.0), (-0.6, 0.5, 0.1, 0.1, 0.7), (-0.1, 0.5, 0.0, 0.0, 0.3),
+                                                (-0.6, 2.0, math.nan, 1.5, 1.0), (-0.6, 2.0, 1.8, 1.5, 1.0), (-0.6, 0.5, 0.9, 0.5, 1.0),
+                                                (-0.6, 0.5, -1.0, -0.6, 0.3), (0.8, 0.5, 0.2, 0.8, 0.3)):
+      g = StockAccModelGate(plan_drop=True)
+      out = [o[2] for o in self.frames(g, 80, 3.0, a_model, a_start, sent=sent)][g.open_n - 1:]
+      want = np.maximum(start - rate * 0.05 * np.arange(len(out)), a_model)
+      np.testing.assert_allclose(out, want, atol=1e-9, err_msg=str((a_model, a_start, sent)))
+      self.assertEqual(self.frames(g, 1, 3.0, -2.0, a_start)[0][2], -2.0)  # it has met the model's request: followed directly
+
+  def test_the_release(self):
+    for a_model, a_start, rate in ((-0.6, 0.2, 0.8), (-0.6, 1.5, 1.0), (0.1, 0.2, 0.3)):
+      g = self.gate(a_model=a_model)
+      while not g._release:
+        out = self.frames(g, 1, 0.0, a_model, a_start)
+      out += self.frames(g, 80, 0.0, -3.0, a_start)  # (the model's request does not count in the release)
+      n = [o[0] for o in out].index(False)
+      ramp = np.array([o[2] for o in out[:n]])
+      np.testing.assert_allclose(ramp, np.minimum(a_model + rate * 0.05 * np.arange(1, n + 1), a_start), atol=1e-9)
+      self.assertEqual(ramp[-1], a_start)
+      self.assertFalse(any(o[0] for o in out[n:]))
+    g = self.gate()  # a request of the planner that runs away: over after 3 s
+    while not g._release:
+      self.frames(g, 1, 0.0)
+    self.assertEqual([o[0] for o in self.frames(g, 80, 0.0, a_start=9.0)].index(False), 59)
+    g = self.gate(a_model=0.9)  # the model asks for more than the planner: nothing to hand over
+    while not g._release:
+      out = self.frames(g, 1, 0.0, 0.9, 0.5)
+    self.assertEqual(out[0][2], 0.5)
+    self.assertFalse(self.frames(g, 1, 0.0, 0.9, 0.5)[0][0])
+
+  def test_a_deep_plan_or_a_stop_takes_over_in_the_fade(self):
+    for kw, name, n in (({'drop': 8.0}, 'deep', 5), ({'drop': 3.0, 'stop': True}, 'stop', 1)):
+      g = StockAccModelGate(plan_drop=True)
+      last = self.frames(g, g.open_n + 1, 3.0, -2.0, 1.2)[-1][2]
+      out = self.frames(g, n + 3, a_model=-2.0, a_start=1.2, **kw)
+      self.assertEqual([o[1] for o in out], ['plan drop'] * (n - 1) + [name] * 4)
+      req = [last] + [o[2] for o in out]
+      if name == 'stop':
+        self.assertEqual(req[1:], [-2.0] * 4)
+      else:
+        rate = G.ONSET_JERK + G.ONSET_JERK_DEEP * 1.7
+        np.testing.assert_allclose(-np.diff(req) / 0.05, [1.0] * (n - 1) + [rate] * 4)
+
+  def test_a_deep_plan_takes_over_in_the_release(self):
+    g = self.gate()
+    while not g._release:
+      self.frames(g, 1, 0.0)
+    out = self.frames(g, 30, 8.0)
+    self.assertEqual([o[1] for o in out], ['plan drop'] * 4 + ['deep'] * 26)
+    self.assertGreater(out[3][2], out[2][2])
+    self.assertLess(out[4][2], out[3][2])  # it turns down again from where it is
+    self.assertEqual(out[-1][2], -0.6)
+
+  def test_the_curve_triggers_are_off(self):
+    for curve_drop in (True, False):
+      g = StockAccModelGate(plan_drop=True, curve_drop=curve_drop)
+      self.assertFalse(any(o[0] for o in self.frames(g, 200, 2.0, curve=-0.5, pred=3.0)))
+      self.frames(g, 100, 3.0)
+      while g.on:
+        out = self.frames(g, 1, 0.0, curve=-0.5, pred=3.0)
+      self.assertFalse(out[0][0])
+
+  def test_reset(self):
+    g = self.gate()
+    while not g._release:
+      self.frames(g, 1, 0.0)
+    with mock.patch.object(G.cloudlog, 'info') as log:
+      g.reset()
+    self.assertEqual([c.args[0]['on'] for c in log.call_args_list], [False])
+    self.assertEqual((g.on, g.base_on, g._release, g._lock), (False, False, 0, 0))
+    self.assertEqual([o[1] for o in self.frames(g, 5, 3.0)], [''] * 4 + ['plan drop'])
+    self.frames(g, 5, 8.0)
+    g.reset()
+    self.assertFalse(g.on or g.base_on or self.frames(g, 1, 0.0)[0][0])
+
+  def test_short(self):
+    g = StockAccModelGate()  # the switch off
+    self.frames(g, 100, 8.0)
+    self.assertEqual((g.on, g.short), (True, 0.0))
+    g = StockAccModelGate(plan_drop=True)
+    self.frames(g, 100, 8.0)  # a deep plan at once: the base alone
+    self.assertEqual((g.trigger, g.short), ('deep', 0.0))
+    for name, drop, stop in (('plan drop', 2.25, False), ('stop', 2.25, True), ('deep', 5.0, False)):
+      g, v, a = StockAccModelGate(plan_drop=True), 8.5, 0.0  # a car that follows the request at once, from 8.5 m/s
+      while v > 6.6:
+        on, _, a = self.frames(g, 1, 2.3, -0.4, 0.0, v=v, sent=a)[0]
+        a *= on
+        v += 0.05 * a
+        self.assertAlmostEqual(v + g.short, 8.5, delta=0.03)  # the speed without the opening
+      self.assertEqual(g.trigger, 'plan drop')
+      was = g.short
+      self.frames(g, 6, drop, -0.4, 0.0, v=v, stop=stop)
+      self.assertEqual(g.trigger, name)
+      self.assertAlmostEqual(g.short, was, delta=0.15)
+      if name == 'plan drop':
+        was = g.short
+        self.frames(g, 20, 2.25, 0.5, 1.0, v=v, sent=0.5)  # the car speeds up: 0.5 m/s^2 for 1 s (v is fixed here: 0.5 * v / (v + short))
+        self.assertAlmostEqual(g.short, was - 0.39, delta=0.03)
+        g.reset()
+        self.assertEqual(g.short, 0.0)
+        continue
+      while g.on:
+        self.frames(g, 1, 0.0, -0.4, 0.0, v=v)
+      left = g.short
+      self.frames(g, 98, 0.0, 0.0, 0.0, v=v)
+      self.assertEqual(g.short, left)  # it outlives the gate ...
+      self.assertGreater(left, was - 0.15)
+      self.frames(g, 3, 0.0, 0.0, 0.0, v=v)
+      self.assertEqual(g.short, 0.0)  # ... for 5 s
+    g = StockAccModelGate(plan_drop=True)
+    self.frames(g, 100, 2.7, -0.4, 0.0, v=8.0)
+    self.assertGreater(g.short, 1.0)
+    self.frames(g, 1, 0.0, -0.4, 0.0, v=0.9)
+    self.assertEqual(g.short, 0.0)
+    g = StockAccModelGate(plan_drop=True)  # the planner itself asks for the same braking: nothing is taken
+    self.frames(g, 100, 3.0, -0.4, -0.5)
+    self.assertEqual((g.trigger, g.short), ('plan drop', 0.0))
+
+  def test_the_log(self):
+    g = StockAccModelGate(plan_drop=True)
+    with mock.patch.object(G.cloudlog, 'info') as log:
+      self.frames(g, 80, 3.0)
+      self.frames(g, 80, 0.0)
+      self.frames(g, 60, 0.0)
+      self.frames(g, 10, 3.0)
+      self.frames(g, 10, 8.0)
+      self.frames(g, 80, 0.0)
+    ev = [(c.args[0]['event'].removeprefix('stock-like cruise model gate'), c.args[0].get('on'), c.args[0].get('trigger')) for c in log.call_args_list]
+    self.assertEqual(ev, [('', True, 'plan drop'), (' release', None, None), ('', False, ''), ('', True, 'plan drop'), ('', True, 'deep'), ('', False, '')])
+
+  def test_never_less_braking_than_the_gate_without_it(self):
+    # random drives: the frame's request (the lower one of the planner's own and the open gate's) is never above that of the gate without the mode, and
+    # wherever that gate is open this one is too, with the same name
+    rng = np.random.default_rng(12)
+    seen, lower = {}, 0
+    for _ in range(300):
+      a, b = StockAccModelGate(plan_drop=True, copy_go=True), StockAccModelGate(curve_drop=False, copy_go=True)
+      v, drop, a_model, a_start, stop = float(rng.uniform(0.0, 35.0)), 0.0, 0.0, 0.5, False
+      for _ in range(400):
+        if rng.random() < 0.04:
+          drop = float(rng.choice((0.0, 1.0, 1.4, 1.8, 2.3, 3.0, 0.2 * v, 0.36 * v, 0.5 * v, v)))
+        if rng.random() < 0.04:
+          a_model = float(rng.uniform(-3.0, 1.0))
+        if rng.random() < 0.04:
+          a_start = float(rng.uniform(-0.5, 2.0))
+        stop = bool(rng.random() < (0.9 if stop else 0.004))
+        v = max(0.0, v + 0.05 * float(rng.uniform(-3.0, 3.0)))
+        if rng.random() < 0.002:
+          a.reset()
+          b.reset()
+        car = (bool(v < 0.3), float(rng.uniform(-1.0, 0.3)), bool(rng.random() < 0.01), bool(rng.random() < 0.8), 8.0)
+        m, model = a_model + float(rng.normal(0.0, 0.05)), cd_plan(v, min(drop, v))
+        a.watch_sent(car[1])
+        req = []
+        for g in (a, b):
+          g.watch_car(*car)
+          on = g.update(v, model, stop, 0.0, m, 0.0)
+          x = g.onset(m, a_start)
+          req.append(min(a_start, x) if on else a_start)
+        self.assertLessEqual(req[0], req[1] + 1e-9)
+        self.assertEqual(a.base_on, b.on)
+        if b.on:
+          self.assertEqual((a.on, a.trigger), (True, b.trigger))
+        name = (a.on and a.trigger, b.on, a._release > 0)
+        seen[name] = seen.get(name, 0) + 1
+        lower += req[0] < req[1] - 0.05
+    for name in (('plan drop', False, False), ('plan drop', False, True), ('deep', True, False), ('stop', True, False), ('plan stop', True, False)):
+      self.assertGreater(seen.get(name, 0), 200, name)
+    self.assertGreater(lower, 5000)
+
+
 if __name__ == "__main__":
   unittest.main()
