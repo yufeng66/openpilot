@@ -25,7 +25,7 @@ The settings of this branch are in one panel: **Settings → Fork Features**.
 * **Cars in the neighbor lanes on the instrument cluster.** With Stock Copy or Stock+Model, the cluster shows the boxes for the cars in the left and the right lane, as it does with the car's own cruise. They come from the front radar.
 * **Cruise buttons like the car's own cruise.** The main button engages at once. The pause/resume button pauses, and resumes at the stored speed. Holding the speed stalk waits 1 s before each 5 mph step.
 * **Steering that learns by speed.** "Speed-Dependent Self-Tune (Beta)" learns separate torque parameters at different speeds. "Moment-Matrix Learner (Experimental)" learns them faster. "Friction Reduction" lowers the learned friction for a smoother steering feel.
-* **Test: the "Consider taking a break" alarm that does not end (Kia Telluride).** Two settings, "Break alarm test: collision message" and "Break alarm test: motion message to the camera", send the front camera two messages it misses under sunnypilot Longitudinal Control. Both are off by default. Automatic emergency braking stays off with them too.
+* **Test: the "Consider taking a break" alarm that does not end (Kia Telluride).** Two settings, "Break alarm test: collision message" and "Break alarm test: motion message to the camera", send the front camera two messages it misses under sunnypilot Longitudinal Control. Both are on by default in this test branch. Switching both off gives the release's behavior. Automatic emergency braking stays off with them too.
 
 Stock Copy and Stock+Model need sunnypilot Longitudinal Control (Alpha) and Radar Tracks set to Full Radar. Change these settings while the car is parked; a change applies at the next drive.
 

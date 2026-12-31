@@ -185,14 +185,14 @@ class ForkFeaturesLayout(Widget):
                              "control, openpilot sends the idle front collision message (0x38d) of the car's switched-off driving unit, so " +
                              "that the front camera can leave its fault state. Automatic emergency braking stays OFF, as always with " +
                              "openpilot longitudinal control, even if the dash no longer shows a warning for it. On a Palisade this can " +
-                             "bring the break alarm back more often. A change applies at the next drive."),
+                             "bring the break alarm back more often. On by default in this test branch. A change applies at the next drive."),
     )
     self._send_camera_motion_toggle = toggle_item_sp(
       param="HyundaiSendCameraMotion",
       title=lambda: tr("Break alarm test: motion message to the camera"),
       description=lambda: tr("Test for the 'Consider taking a break' alarm that does not end (Kia Telluride). With openpilot longitudinal " +
                              "control, openpilot sends the car's motion message (0x51) also to the front camera, as the car's own driving " +
-                             "unit does. A change applies at the next drive."),
+                             "unit does. On by default in this test branch. A change applies at the next drive."),
     )
 
     return [

@@ -250,8 +250,8 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"HyundaiRadarRadiusSmoothing", {PERSISTENT | BACKUP, BOOL, "1"}},  // blended Hyundai under openpilot long: the turn radius sent to the front radar comes from a 0.2 s low-passed yaw rate; 0 = from the raw yaw rate as before
     {"HyundaiClusterSideCars", {PERSISTENT | BACKUP, INT, "2"}},  // blended Hyundai with the stock-like cruise, display only: 2 = the boxes of the cars in the neighbor lanes in the cluster (from the radar) with one more bit of the car's own frame (the default, road-tested), 1 = the boxes without that bit, 0 = off; read at the drive start
     {"HyundaiClusterSideCarsMigrated", {PERSISTENT | BACKUP, STRING, "0.0"}},  // params_migration.py: the 0 that the first two releases stored as the default is cleared once
-    {"HyundaiSendFcaIdle", {PERSISTENT | BACKUP, BOOL, "0"}},  // test, blended Hyundai under openpilot long: openpilot sends the muted driving unit's idle front collision frame (0x38d); read at the drive start
-    {"HyundaiSendCameraMotion", {PERSISTENT | BACKUP, BOOL, "0"}},  // test, blended Hyundai under openpilot long: openpilot sends its motion frame (0x51) also to the front camera; read at the drive start
+    {"HyundaiSendFcaIdle", {PERSISTENT | BACKUP, BOOL, "1"}},  // test, on by default in this test branch, blended Hyundai under openpilot long: openpilot sends the muted driving unit's idle front collision frame (0x38d); read at the drive start
+    {"HyundaiSendCameraMotion", {PERSISTENT | BACKUP, BOOL, "1"}},  // test, on by default in this test branch, blended Hyundai under openpilot long: openpilot sends its motion frame (0x51) also to the front camera; read at the drive start
     {"HyundaiStockAccTune", {PERSISTENT | BACKUP, STRING}},  // JSON of on/off switches for the parts of Stock+Model (mode 3)
     {"SubaruStopAndGo", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"SubaruStopAndGoManualParkingBrake", {PERSISTENT | BACKUP, BOOL, "0"}},
