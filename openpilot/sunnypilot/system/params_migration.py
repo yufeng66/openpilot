@@ -8,6 +8,7 @@ import json
 
 from openpilot.common.swaglog import cloudlog
 from openpilot.sunnypilot.selfdrive.car.sync_sunnylink_params import CAR_LIST_JSON_OUT
+from openpilot.sunnypilot.system.fork_first_setup import run_fork_first_setup
 
 ONROAD_BRIGHTNESS_MIGRATION_VERSION: str = "1.0"
 ONROAD_BRIGHTNESS_TIMER_MIGRATION_VERSION: str = "1.0"
@@ -176,3 +177,7 @@ def run_migration(_params):
 
   # fork (pal23sp): the cluster boxes for the cars in the neighbor lanes are on by default now
   _migrate_hyundai_cluster_side_cars(_params)
+
+  # fork (pal23sp): the steering and cruise settings for a new user, once. Last: it needs the renamed CarPlatformBundle, and the migration of
+  # TorqueControlTune must still see EnforceTorqueControl off
+  run_fork_first_setup(_params)

@@ -155,7 +155,7 @@ sections:
         equals: true
     - key: SpeedDependentTorqueToggle
       widget: toggle
-      title: Speed-Dependent Self-Tune (Beta)
+      title: Speed-Dependent Self-Tune
       description: Learns separate torque parameters at different speeds. Improves steering at both low and high speeds for supported cars.
       enablement:
       - $ref: '#/macros/offroad'
@@ -164,7 +164,7 @@ sections:
         equals: true
     - key: SpeedDependentTorqueMomentToggle
       widget: toggle
-      title: Moment-Matrix Learner (Experimental)
+      title: Moment-Matrix Learner
       description: Replaces the speed-dependent learner's stored sample buckets with a running moment matrix. Learns each speed
         range faster, and lets the highest speed range be informed by neighbouring speeds instead of waiting to fill on its own.
       enablement:

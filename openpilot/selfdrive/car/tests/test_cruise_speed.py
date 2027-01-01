@@ -14,7 +14,7 @@ ButtonEvent = car.CarState.ButtonEvent
 ButtonType = car.CarState.ButtonEvent.Type
 
 
-def run_cruise_simulation(cruise, personality, t_end=20.):
+def run_cruise_simulation(cruise, personality, t_end=20., chill=False):
   man = Maneuver(
     '',
     duration=t_end,
@@ -25,16 +25,19 @@ def run_cruise_simulation(cruise, personality, t_end=20.):
     prob_lead_values=[0.0],
     breakpoints=[0.],
     personality=personality,
+    chill=chill,
   )
   valid, output = man.evaluate()
   assert valid
   return output[-1, 3]
 
 
-@parameterized_class(("personality", "speed"), itertools.product(
+@parameterized_class(("chill", "personality", "speed"), itertools.product(
+                      [False, True], # chill
                       log.LongitudinalPersonality.schema.enumerants, # personality
                       [5,35])) # speed
 class TestCruiseSpeed(OpenpilotTestCase):
+  chill: bool
   personality: str
   speed: int
 
@@ -42,7 +45,7 @@ class TestCruiseSpeed(OpenpilotTestCase):
     print(f'Testing {self.speed} m/s')
     cruise_speed = float(self.speed)
 
-    simulation_steady_state = run_cruise_simulation(cruise_speed, self.personality)
+    simulation_steady_state = run_cruise_simulation(cruise_speed, self.personality, chill=self.chill)
     self.assertAlmostEqual(simulation_steady_state, cruise_speed, delta=.01, msg=f'Did not reach {self.speed} m/s')
 
 

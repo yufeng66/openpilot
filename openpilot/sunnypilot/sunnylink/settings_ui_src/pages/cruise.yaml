@@ -260,12 +260,12 @@ sections:
   items:
   - key: HyundaiStockLikeAcc
     widget: multiple_button
-    title: Cruise Controller (Test)
+    title: Cruise Controller
     description: |-
       sunnypilot: the normal sunnypilot cruise, unchanged.<br>
       Stock Copy: an exact copy of the car's own adaptive cruise. It uses the front radar and the car's camera, not the driving model. Like the car's own cruise, it does not brake safely for standing cars at highway speed: it brakes very late, or not at all.<br>
-      Stock+Model: the car's adaptive cruise with this fork's tuning (gentler acceleration, earlier and softer braking, other following distances). It drives to your set speed and also follows cars that the cameras see. It slows down when the driving model plans to slow down (stops, red lights, curves, slow traffic ahead). A lower speed that the model merely prefers is ignored. At highway speed it may not stop in time for a standing car. Stay ready to brake.<br>
-      Test feature. Stock Copy and Stock+Model need sunnypilot Longitudinal Control (Alpha) and Radar Tracks set to full radar. Without the radar's track messages the car stays on the sunnypilot cruise. A change applies at the next drive.
+      Stock+Model: the car's adaptive cruise with this fork's tuning (gentler acceleration, earlier and softer braking, other following distances). It drives to your set speed and also follows cars that the cameras see. It slows down when the driving model plans a stop or plans to drop the speed by more than 5 mph (red lights, stop signs, slow traffic ahead). A lower speed that the model merely prefers is ignored. For curves see Slow Down for Curves. At highway speed it may not stop in time for a standing car. Stay ready to brake.<br>
+      Stock Copy and Stock+Model need sunnypilot Longitudinal Control (Alpha) and Radar Tracks set to full radar. Without the radar's track messages the car stays on the sunnypilot cruise. A change applies at the next drive.
     options:
     - value: 0
       label: sunnypilot
@@ -289,6 +289,79 @@ sections:
     - type: param
       key: RadarTracks
       equals: 2
+  - key: HyundaiStockAccCopyGo
+    widget: toggle
+    title: Start With the Car Ahead
+    description: 'Stock+Model only. When the car ahead moves off, your car starts by itself, as the car''s own cruise does.
+      The driving model cannot refuse this start: be ready to brake when the car ahead leaves at a light that turns red, when
+      it turns off, or when someone could cross. Off: the driving model decides the start, which can take many seconds in
+      slow traffic. Takes effect at the next drive.'
+    visibility:
+    - type: capability
+      field: brand
+      equals: hyundai
+    - type: capability
+      field: hyundai_alpha_long_available
+      equals: true
+    - type: capability
+      field: hyundai_can_canfd_blended
+      equals: true
+    enablement:
+    - $ref: '#/macros/offroad'
+    - $ref: '#/macros/longitudinal'
+    - type: param
+      key: RadarTracks
+      equals: 2
+    - type: param
+      key: HyundaiStockLikeAcc
+      equals: 3
+  - key: HyundaiStockAccCurveSlowdown
+    widget: toggle
+    title: Slow Down for Curves
+    description: 'Stock+Model only. A small, gradual slowdown (at most 0.5 m/s²) before and into a curve that the car would
+      take with more than 1.8 m/s² of sideways acceleration. It lets go while the car finishes the curve. It does not make
+      a tight curve safe: slow down yourself. Off: the car slows for a curve only when the driving model plans to drop the
+      speed by more than 5 mph. Takes effect at the next drive.'
+    visibility:
+    - type: capability
+      field: brand
+      equals: hyundai
+    - type: capability
+      field: hyundai_alpha_long_available
+      equals: true
+    - type: capability
+      field: hyundai_can_canfd_blended
+      equals: true
+    enablement:
+    - $ref: '#/macros/offroad'
+    - $ref: '#/macros/longitudinal'
+    - type: param
+      key: RadarTracks
+      equals: 2
+    - type: param
+      key: HyundaiStockLikeAcc
+      equals: 3
+  - key: ChillMode
+    widget: toggle
+    title: Chill Mode
+    description: 'sunnypilot only follows the car ahead and holds the set speed, as before openpilot 1.0. It does not stop
+      for red lights or stop signs. At a standstill it starts by itself when the car ahead leaves or is no longer detected,
+      also at a red light. It does not slow down for curves (Smart Cruise Control still does, if it is on), or
+      for traffic that it does not detect as the car ahead. Stay ready to brake. Works with the cruise controller "sunnypilot".
+      Off: the standard behavior. A change applies at the next drive.'
+    enablement:
+    - $ref: '#/macros/offroad'
+    - $ref: '#/macros/longitudinal'
+    - type: not
+      condition:
+        type: any
+        conditions:
+        - type: param
+          key: HyundaiStockLikeAcc
+          equals: 1
+        - type: param
+          key: HyundaiStockLikeAcc
+          equals: 3
   - key: RadarTracks
     widget: multiple_button
     title: Radar Tracks
@@ -310,5 +383,23 @@ sections:
     description: 'Under sunnypilot Longitudinal Control the main button engages at once and the pause/resume button pauses
       and resumes at the stored speed, like the car''s own cruise. Engaging sets the speedometer speed, at least 20 mph.
       Off: engage with + or - only. Hyundai CAN/CAN-FD blended cars. Applies at the next drive.'
+    enablement:
+    - $ref: '#/macros/offroad'
+  - key: HyundaiSendFcaIdle
+    widget: toggle
+    title: 'Break alarm: collision message'
+    description: For the 'Consider taking a break' alarm that does not end (Kia Telluride). With openpilot longitudinal control,
+      openpilot sends the idle front collision message (0x38d) of the car's switched-off driving unit, so that the front camera
+      can leave its fault state. Automatic emergency braking stays OFF, as always with openpilot longitudinal control, even
+      if the dash no longer shows a warning for it. On a Palisade this can bring the break alarm back more often. On by default.
+      A change applies at the next drive.
+    enablement:
+    - $ref: '#/macros/offroad'
+  - key: HyundaiSendCameraMotion
+    widget: toggle
+    title: 'Break alarm: motion message to the camera'
+    description: For the 'Consider taking a break' alarm that does not end (Kia Telluride). With openpilot longitudinal control,
+      openpilot sends the car's motion message (0x51) also to the front camera, as the car's own driving unit does. On by
+      default. A change applies at the next drive.
     enablement:
     - $ref: '#/macros/offroad'

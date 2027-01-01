@@ -163,6 +163,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"CarPlatformBundle", {PERSISTENT | BACKUP, JSON}},
     {"ChevronInfo", {PERSISTENT | BACKUP, INT, "4"}},
     {"CompletedSunnylinkConsentVersion", {PERSISTENT, STRING, "0"}},
+    {"CompletedTrainingVersionSP", {PERSISTENT, STRING, "0"}},
     {"CustomAccIncrementsEnabled", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"CustomAccLongPressIncrement", {PERSISTENT | BACKUP, INT, "5"}},
     {"CustomAccShortPressIncrement", {PERSISTENT | BACKUP, INT, "1"}},
@@ -243,13 +244,19 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     // sunnypilot car specific params
     {"HyundaiLongitudinalTuning", {PERSISTENT | BACKUP, INT, "0"}},
     {"HyundaiStockLikeAcc", {PERSISTENT | BACKUP, INT, "0"}},  // 0 sunnypilot's own cruise, 1 Stock Copy, 3 Stock+Model; any other value reads as 0
+    {"ChillMode", {PERSISTENT | BACKUP, BOOL, "0"}},  // openpilot long with sunnypilot's own cruise: follow the car ahead and hold the set speed only, without the driving model's speed plan; read at the drive start
     {"HyundaiStockLikeAccBar4", {PERSISTENT | BACKUP, BOOL, "0"}},  // the 4th following-distance bar of the stock-like cruise is chosen (valid while LongitudinalPersonality is relaxed)
     {"StockCruiseButtonTiming", {PERSISTENT | BACKUP, BOOL, "1"}},  // speed stalk waits 1 s (not 0.5 s) before each 5 mph step, like the car's own cruise
     {"StockCruiseButtons", {PERSISTENT | BACKUP, BOOL, "1"}},  // cruise buttons like the car's own cruise under openpilot long (blended Hyundai; main engages, pause/resume resumes), read at the drive start
     {"HyundaiRadarRadiusSmoothing", {PERSISTENT | BACKUP, BOOL, "1"}},  // blended Hyundai under openpilot long: the turn radius sent to the front radar comes from a 0.2 s low-passed yaw rate; 0 = from the raw yaw rate as before
     {"HyundaiClusterSideCars", {PERSISTENT | BACKUP, INT, "2"}},  // blended Hyundai with the stock-like cruise, display only: 2 = the boxes of the cars in the neighbor lanes in the cluster (from the radar) with one more bit of the car's own frame (the default, road-tested), 1 = the boxes without that bit, 0 = off; read at the drive start
     {"HyundaiClusterSideCarsMigrated", {PERSISTENT | BACKUP, STRING, "0.0"}},  // params_migration.py: the 0 that the first two releases stored as the default is cleared once
+    {"ForkFirstSetup", {PERSISTENT | BACKUP, STRING}},  // fork_first_setup.py: marker of the one-time setup for a new user, "wait" or "done"; no default, so that the first start can be seen
+    {"HyundaiSendFcaIdle", {PERSISTENT | BACKUP, BOOL, "1"}},  // on by default, blended Hyundai under openpilot long: openpilot sends the muted driving unit's idle front collision frame (0x38d); read at the drive start
+    {"HyundaiSendCameraMotion", {PERSISTENT | BACKUP, BOOL, "1"}},  // on by default, blended Hyundai under openpilot long: openpilot sends its motion frame (0x51) also to the front camera; read at the drive start
     {"HyundaiStockAccTune", {PERSISTENT | BACKUP, STRING}},  // JSON of on/off switches for the parts of Stock+Model (mode 3)
+    {"HyundaiStockAccCopyGo", {PERSISTENT | BACKUP, BOOL, "1"}},  // Stock+Model, user switch (Fork Features): the copy of the car's cruise starts the car behind a car that moves off (tune key copy_go); read at the drive start
+    {"HyundaiStockAccCurveSlowdown", {PERSISTENT | BACKUP, BOOL, "1"}},  // Stock+Model, user switch (Fork Features): the small slowdown for curves (tune key plan_drop_curve); read at the drive start
     {"SubaruStopAndGo", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"SubaruStopAndGoManualParkingBrake", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"TeslaCoopSteering", {PERSISTENT | BACKUP, BOOL, "0"}},

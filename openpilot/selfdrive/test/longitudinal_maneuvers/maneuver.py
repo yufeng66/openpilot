@@ -5,6 +5,7 @@ from opendbc.car.honda.values import CAR
 from opendbc.car.structs import car
 from openpilot.cereal import custom, log
 from openpilot.common.constants import CV
+from openpilot.common.params import Params
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
 from openpilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlanner
@@ -28,9 +29,13 @@ class Maneuver:
     self.enabled = kwargs.get("enabled", True)
     self.personality = kwargs.get("personality", 0)
     self.force_decel = kwargs.get("force_decel", False)
+    self.chill = kwargs.get("chill", False)  # fork: the ChillMode param
+    prob_throttle_values = kwargs.get("prob_throttle_values", [1.0] * len(breakpoints))
+    pitch_values = kwargs.get("pitch_values", [0.0] * len(breakpoints))
 
     # eval
     self.ensure_start = kwargs.get("ensure_start", False)
+    self.ensure_slowdown = kwargs.get("ensure_slowdown", False)
 
     # perception
     self.lead_relevancy = kwargs.get("lead_relevancy", False)
@@ -65,6 +70,8 @@ class Maneuver:
     self.prob_lead = np.zeros_like(self.t) if self.only_radar else np.interp(self.t, breakpoints, prob_lead_values)
     self.lead_present = np.logical_and(self.lead_relevancy, np.logical_or(self.only_radar, self.prob_lead > 0.5))
     self.v_cruise = np.interp(self.t, breakpoints, v_cruise_values)
+    self.prob_throttle = np.interp(self.t, breakpoints, prob_throttle_values)
+    self.pitch = np.interp(self.t, breakpoints, pitch_values)
 
   def _make_messages(self, i):
     v_ego = float(self.v_ego[i])
@@ -94,6 +101,7 @@ class Maneuver:
 
     # Model requests more acceleration so the lead policy must handle slowdowns.
     model.action.desiredAcceleration = float(self.a_ego[i] + 0.5)
+    model.meta.disengagePredictions.gasPressProbs = [float(self.prob_throttle[i])] * 6
     return {
       'radarState': radar,
       'modelV2': model,
@@ -101,7 +109,7 @@ class Maneuver:
       'controlsState': log.ControlsState(longControlState=LongCtrlState.pid if self.enabled else LongCtrlState.off, forceDecel=self.force_decel),
       'selfdriveState': log.SelfdriveState(personality=self.personality),
       'vehicleParameters': log.VehicleParameters(),
-      'carControl': car.CarControl(),
+      'carControl': car.CarControl(orientationNED=[0., float(self.pitch[i]), 0.]),
       'carStateSP': custom.CarStateSP(),
       'liveMapDataSP': custom.LiveMapDataSP(),
       'gpsLocation': log.GpsLocationData(),
@@ -122,7 +130,9 @@ class Maneuver:
   def evaluate(self):
     CP = CarInterface.get_non_essential_params(CAR.HONDA_CIVIC)
     CP_SP = CarInterface.get_non_essential_params_sp(CP, CAR.HONDA_CIVIC)
+    Params().put_bool("ChillMode", self.chill, block=True)
     self.planner = LongitudinalPlanner(CP, CP_SP, init_v=self.v_ego[0])
+    assert self.planner.chill == self.chill
     self.track = Track(0, float(self.v_lead[0]), KalmanParams(DT_MDL))
     for i in range(len(self.t) - 1):
       self._step(i)
@@ -147,6 +157,10 @@ class Maneuver:
           print('LongitudinalPlanner not starting!')
           valid = False
           break
+
+    if self.ensure_slowdown and self.v_ego[-1] > 5.5:
+      print('LongitudinalPlanner not slowing down!')
+      valid = False
 
     if self.force_decel and self.v_ego[-1] > 0.1 and self.a_ego[-1] > -0.04:
       print('Not stopping with force decel')

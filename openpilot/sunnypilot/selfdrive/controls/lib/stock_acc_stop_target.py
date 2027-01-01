@@ -35,8 +35,9 @@ on the new minimum):
 
 The numbers come from the study of 12-19/20 and a closed-loop what-if.
 Switches (live tune HyundaiStockAccTune, read at the planner's start): "stop_target" (steps 2 to 4), "early_brake" (step 1) and "steady_stop"
-(the end of step 2), all on by default: {"steady_stop": false} switches the last one off. The defaults are in opendbc's PlannerSwitches, and the
-planner always passes all three (the constructor below keeps steady_stop=False: a module made without the switch is the one before it existed).
+(the end of step 2), all on by default: {"steady_stop": false} switches the last one off.
+The defaults are in opendbc's PlannerSwitches, and the planner always passes all three (the constructor below keeps steady_stop=False: a module made
+without the switch is the one before it existed).
 Pure Python: the logger and math only, so the tests and the replay scripts can use it alone.
 """
 import math
@@ -259,7 +260,8 @@ class StockAccStopTarget:
       a = p.cap if need is None else min(p.cap, need)
       if v < p.floor_v:
         a = max(a, p.floor_a)
-      if self.steady_stop and need is not None and self.x_goal - p.margin - self.odo < p.d_min and math.isfinite(self._a_mod):
+      left = math.inf if need is None else self.x_goal - p.margin - self.odo
+      if self.steady_stop and left < p.d_min and math.isfinite(self._a_mod):
         # the target is reached: let go along the line, never deeper than the request of the frame before
         a = max(a, min(p.end_a + p.end_k * max(v - p.v_end, 0.0), -self._a_mod, p.cap))
       a_des = -a

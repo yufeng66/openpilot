@@ -142,6 +142,32 @@ def create_maneuvers(kwargs):
   return maneuvers
 
 
+def create_chill_maneuvers(kwargs):
+  """The maneuvers of the model's throttle gate that upstream removed with Chill mode (#39097)"""
+  gate = {"duration": 30., "initial_speed": 20., "prob_throttle_values": [1., 0., 0.], "cruise_values": [20., 20., 20.], "breakpoints": [0., 2., 2.01]}
+  maneuvers = [
+    Maneuver(
+      f"approach stopped car at 20m/s, with prob_throttle_values and pitch = {pitch:+g}",
+      lead_relevancy=True,
+      initial_distance_lead=120.,
+      speed_lead_values=[0., 0., 0.],
+      pitch_values=[0., pitch, pitch],
+      chill=True,
+      **gate, **kwargs,
+    )
+    for pitch in (-0.1, 0.1)
+  ]
+  maneuvers.append(Maneuver(
+    "slow to 5m/s with allow_throttle = False and pitch = +0.1",
+    lead_relevancy=False,
+    pitch_values=[0., 0.1, 0.1],
+    ensure_slowdown=True,
+    chill=True,
+    **gate, **kwargs,
+  ))
+  return maneuvers
+
+
 def create_approach_stopped_adv_maneuvers(kwargs):
   return [
     Maneuver(
@@ -266,6 +292,19 @@ class TestLongitudinalControl(OpenpilotTestCase):
   @parameterized.expand([m for force_decel in (True, False) for m in create_maneuvers({"force_decel": force_decel})],
                         ids=lambda m: f"{m.title}_force_decel_{m.force_decel}")
   def test_maneuver(self, maneuver):
+    valid, _ = maneuver.evaluate()
+    assert valid
+
+  @parameterized.expand([m for force_decel in (True, False) for m in create_maneuvers({"force_decel": force_decel, "chill": True}) +
+                         create_chill_maneuvers({"force_decel": force_decel})],
+                        ids=lambda m: f"{m.title}_force_decel_{m.force_decel}")
+  def test_chill_maneuver(self, maneuver):
+    valid, _ = maneuver.evaluate()
+    assert valid
+
+  @parameterized.expand([m for p in LONGITUDINAL_PERSONALITY_MAP for m in create_adv_maneuvers({"personality": p, "chill": True})],
+                        ids=lambda m: f"{m.title}_personality_{LONGITUDINAL_PERSONALITY_MAP[m.personality]}")
+  def test_chill_adv_maneuver(self, maneuver):
     valid, _ = maneuver.evaluate()
     assert valid
 

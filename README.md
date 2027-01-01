@@ -1,8 +1,8 @@
-# Personal branch for the 2023-25 Hyundai Palisade with HDA2
+# Personal branch for the Hyundai Palisade and Kia Telluride with HDA II (2023-2025)
 
 **This is one owner's personal branch of [sunnypilot](https://github.com/sunnypilot/sunnypilot). It is not an official sunnypilot branch. Use it at your own risk.**
 
-It is made for the 2023-2025 Hyundai Palisade with Highway Driving Assist 2 (HDA2). It is developed and tested on one car: a 2023 Palisade with a comma 3X. It started from the `pal23sp-hda2` port in [bryangerlach/openpilot](https://github.com/bryangerlach/openpilot).
+It is made for the Hyundai Palisade and Kia Telluride with HDA II (2023-2025). HDA II is Highway Driving Assist 2. It is developed and tested on one car, a Palisade with a comma 3X. It started from the `pal23sp-hda2` port in [bryangerlach/openpilot](https://github.com/bryangerlach/openpilot).
 
 ## Use at your own risk
 
@@ -10,21 +10,34 @@ It is made for the 2023-2025 Hyundai Palisade with Highway Driving Assist 2 (HDA
 * This branch changes without notice. A new version has been driven on one car at most before it appears here. There is no support and no warranty.
 * With sunnypilot Longitudinal Control (Alpha) on, sunnypilot controls the gas and the brake in place of the car's own cruise. The car's own automatic emergency braking is then not active.
 * No cruise controller in this branch is sure to stop for a standing car at highway speed. It can brake very late, or not at all.
-* Several settings are marked Test, Beta or Experimental. Take these words literally.
+* sunnypilot Longitudinal Control is marked Alpha. Take this word literally.
 
 ## Main features
 
-The settings of this branch are in one panel: **Settings → Fork Features**.
+The settings of this branch are in one panel: **Settings → Fork Features**. Each switch named below is there.
 
-* **The Palisade with HDA2.** sunnypilot steers the car. With sunnypilot Longitudinal Control (Alpha) it also controls the gas and the brake.
+**First setup.** A device that is new to this branch gets a few settings once, after its first drive in a Palisade or Telluride with HDA II. They are set at the next restart of the device, so restart it once after the first drive:
+
+* Radar Tracks set to **Full Radar**. sunnypilot then takes the cars ahead from the car's front radar. This also applies with the car's own cruise: there it changes when sunnypilot presses resume for you at a standstill, its forward collision warning, and the car ahead on the screen. sunnypilot then needs the radar's messages to engage. If it refuses to engage with a communication alert, set Radar Tracks to Off;
+* the cruise controller **Stock+Model**. It drives only after you turn on sunnypilot Longitudinal Control (Alpha). This stays your own choice;
+* the steering settings **Self-Tune**, **Enforce Torque Lateral Control**, the torque learner by speed and its matrix-based method.
+
+The setup changes only settings that still have their default value. A device that already runs this branch is not touched by the update. You can change each of these settings back at any time. If you restore a settings backup on a freshly installed device, check these settings once afterwards.
+
+* **The Palisade and the Telluride with HDA II.** sunnypilot steers the car. With sunnypilot Longitudinal Control (Alpha) it also controls the gas and the brake.
 * **The car's front radar under sunnypilot Longitudinal Control.** The setting "Radar Tracks" has three values: Off, Lead Only and Full Radar. "Draw Radar Tracks" shows the tracks on the driving screen.
-* **A choice of cruise controller** (the setting "Cruise Controller (Test)"):
+* **A choice of cruise controller** (the setting "Cruise Controller"):
   * *sunnypilot*: the normal sunnypilot cruise, unchanged.
   * *Stock Copy*: a copy of the car's own adaptive cruise. It uses the front radar and the car's camera, not the driving model.
-  * *Stock+Model*: the car's adaptive cruise with this branch's tuning: gentler acceleration, earlier and softer braking, and other following distances. It also slows down when the driving model plans to slow down (stops, red lights, curves, slow traffic ahead), and it coasts before such a slowdown.
+  * *Stock+Model*: a copy of the car's own cruise drives, with this branch's tuning: gentler acceleration, earlier and softer braking, and other following distances. The driving model's own request counts in two cases: when its plan drops the speed by more than 5 mph (for example for slow traffic or a tight curve), and for stops (stop signs, red lights, queues). A smaller drop is ignored. The car coasts before such a slowdown. Stock+Model has two switches of its own:
+    * *Start With the Car Ahead*: when the car ahead moves off, your car starts by itself, as the car's own cruise does. The driving model cannot refuse this start: be ready to brake when the car ahead leaves at a light that turns red, when it turns off, or when someone could cross. With the switch off, the driving model decides the start, which can take many seconds in slow traffic.
+    * *Slow Down for Curves*: a small, gradual slowdown (at most 0.5 m/s²) before and into a curve that the car would take with more than 1.8 m/s² of sideways acceleration. It lets go while the car finishes the curve. It does not make a tight curve safe: slow down yourself.
+* **Chill Mode** (a switch). It acts only with the cruise controller *sunnypilot*. sunnypilot then only follows the car ahead and holds the set speed, as before openpilot 1.0. It does not stop for red lights or stop signs. At a standstill it starts by itself when the car ahead leaves or is no longer detected, also at a red light. It does not slow down for curves (Smart Cruise Control still does, if it is on). Stay ready to brake.
 * **Cars in the neighbor lanes on the instrument cluster.** With Stock Copy or Stock+Model, the cluster shows the boxes for the cars in the left and the right lane, as it does with the car's own cruise. They come from the front radar.
 * **Cruise buttons like the car's own cruise.** The main button engages at once. The pause/resume button pauses, and resumes at the stored speed. Holding the speed stalk waits 1 s before each 5 mph step.
-* **Steering that learns by speed.** "Speed-Dependent Self-Tune (Beta)" learns separate torque parameters at different speeds. "Moment-Matrix Learner (Experimental)" learns them faster. "Friction Reduction" lowers the learned friction for a smoother steering feel.
+* **Steering that learns by speed.** "Speed-Dependent Self-Tune" learns separate torque parameters at different speeds. "Moment-Matrix Learner" learns them faster. "Friction Reduction" lowers the learned friction for a smoother steering feel.
+* **Round gauges.** On the comma 3X, the switch "Round Gauges" shows the speed and the engine speed as round gauges on the driving screen.
+* **The "Consider taking a break" alarm that does not end (Kia Telluride).** Two settings, "Break alarm: collision message" and "Break alarm: motion message to the camera", send the front camera two messages it misses under sunnypilot Longitudinal Control. With both off, the camera misses these messages, and the alarm can stay on. Automatic emergency braking stays off with them too.
 
 Stock Copy and Stock+Model need sunnypilot Longitudinal Control (Alpha) and Radar Tracks set to Full Radar. Change these settings while the car is parked; a change applies at the next drive.
 
