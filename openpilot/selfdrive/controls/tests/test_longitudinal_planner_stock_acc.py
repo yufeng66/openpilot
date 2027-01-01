@@ -909,7 +909,7 @@ class TestPlannerModes(unittest.TestCase):
 class TestTuneSwitches(unittest.TestCase):
   """the live tune in the planner: its switches, and nothing else of it changes the planner"""
   DEFAULTS = {'urgent': True, 'urgent_release': True, 'stop_target': True, 'early_brake': True, 'steady_stop': True, 'curve_drop': True,
-              'plan_drop': True, 'plan_drop_curve': True, 'copy_go': False, 'curve_speed': False, 'glide': True}
+              'plan_drop': True, 'plan_drop_curve': True, 'copy_go': True, 'curve_speed': False, 'glide': True}
 
   @staticmethod
   def parts(tune, **patch):
@@ -1276,8 +1276,14 @@ class TestCopyGo(unittest.TestCase):
       self.setUp()
       self.assertTrue(all(self.frame(0.3, **kw) for _ in range(60)), kw)
 
-  def test_the_switch_off_never_reads_car_output(self):
+  def test_on_by_default(self):
     self.p = self.make(None)
+    for _ in range(100):
+      self.frame(0.0)
+    self.assertEqual([self.frame(0.06) for _ in range(5)], [True, False, False, False, False])
+
+  def test_the_switch_off_never_reads_car_output(self):
+    self.p = self.make('{"copy_go": false}')
     for _ in range(20):
       self.frame(0.0)
     with mock.patch.object(lp.LongitudinalPlanner, '_watch_car_go') as w:

@@ -38,7 +38,8 @@ the other triggers as the closed gate does; at the frame where they would open i
 applies to the ramp that runs: a stop trigger ends it, a deep plan or a curve caps it at the start that a fresh ramp would have. So braking is
 never later or weaker than without the curve drop.
 
-The copy decides the go (live tune key "copy_go", off by default; a test version, user decision of 12-30). The car controller may start the car behind a
+The copy decides the go (live tune key "copy_go" and the user setting HyundaiStockAccCopyGo, on by default; user decision of 12-30). The car
+controller may start the car behind a
 car that moves off while this gate still holds the stop (opendbc, law.py CopyGo). watch_car() sees that start: LongControl is stopping, the request that
 was sent was at most GO_SENT_A in this stop and is above it now, without the accelerator, and the planner has a lead nearer than GO_MAX_D too. The gate
 then lets go of the stop at once and a go latch runs. During the latch the stop triggers (shouldStop, a stop plan) count only while the model's own
