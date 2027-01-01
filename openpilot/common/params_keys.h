@@ -254,6 +254,8 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"HyundaiSendFcaIdle", {PERSISTENT | BACKUP, BOOL, "1"}},  // test, on by default in this test branch, blended Hyundai under openpilot long: openpilot sends the muted driving unit's idle front collision frame (0x38d); read at the drive start
     {"HyundaiSendCameraMotion", {PERSISTENT | BACKUP, BOOL, "1"}},  // test, on by default in this test branch, blended Hyundai under openpilot long: openpilot sends its motion frame (0x51) also to the front camera; read at the drive start
     {"HyundaiStockAccTune", {PERSISTENT | BACKUP, STRING}},  // JSON of on/off switches for the parts of Stock+Model (mode 3)
+    {"HyundaiStockAccCopyGo", {PERSISTENT | BACKUP, BOOL, "0"}},  // Stock+Model, user switch (Fork Features): the copy of the car's cruise starts the car behind a car that moves off (tune key copy_go); read at the drive start
+    {"HyundaiStockAccCurveSlowdown", {PERSISTENT | BACKUP, BOOL, "0"}},  // Stock+Model, user switch (Fork Features): the small slowdown for curves (tune key plan_drop_curve); read at the drive start
     {"SubaruStopAndGo", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"SubaruStopAndGoManualParkingBrake", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"TeslaCoopSteering", {PERSISTENT | BACKUP, BOOL, "0"}},
