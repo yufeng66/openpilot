@@ -51,7 +51,7 @@ normal rules hold the stop, also when the request gets lighter near the halt, an
 request of at most GO_SENT_A again. There is no hand-back above GO_END_V (the start succeeded), on the accelerator or on a reset: the normal opening
 rules apply. A gate that another trigger holds open in that frame just stays open. The triggers deep, curve and curve drop do not know the latch.
 
-The plan drop mode (live tune key "plan_drop", off by default; a test version, user decision of 12-31): "switch to the network's command when its target speed
+The plan drop mode (live tune key "plan_drop", on by default; user decision of 12-31): "switch to the network's command when its target speed
 dropped by more than 5 mph". Two layers. The base is a complete gate of this class with curve drop off and no curve offset: it runs on every frame, and what it
 asks for always applies. The new layer adds openings of the trigger 'plan drop' and can only add: the gate is open whenever the base is, and the request is
 never above the base's. So braking for a stop, a deep slowdown or a lead is never later or weaker than without the new trigger.

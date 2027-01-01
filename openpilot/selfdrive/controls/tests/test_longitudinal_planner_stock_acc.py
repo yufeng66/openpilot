@@ -75,6 +75,7 @@ class SM(dict):
     super().__init__()
     self.logMonoTime = {}
     self.updated, self.valid = dict.fromkeys(('lateralTorqueParameters',), False), dict.fromkeys(('lateralTorqueParameters',), False)
+    self.alive = {'carOutput': False}  # (the car controller's request is not known unless the test sends it)
 
   def __missing__(self, key):
     self[key] = getattr(messaging.new_message(key), key)
@@ -150,8 +151,15 @@ def planner(mode: int, brand: str = 'hyundai') -> lp.LongitudinalPlanner:
     return lp.LongitudinalPlanner(CP.as_reader(), CP_SP)
 
 
-def run(mode, n=10, prime=False, **kw):
-  p = planner(mode)
+def tuned_planner(tune, mode=3):
+  """the planner with this text of the live tune"""
+  with mock.patch.object(lp, 'Params') as params:
+    params.return_value.get.return_value = tune
+    return planner(mode)
+
+
+def run(mode, n=10, prime=False, tune=None, **kw):
+  p = tuned_planner(tune, mode)
   if prime:  # the planner starts engaged at the car's speed with no acceleration, as after a few seconds of cruising
     p.v_desired_filter.x = kw.get('v_ego', 20.0)
   for _ in range(n):
@@ -429,9 +437,12 @@ class TestUrgentRelease(unittest.TestCase):
       held += p.output_a_target < q.output_a_target
     self.assertGreater(held, 50)
 
-  def drive_pair(self, frames):
-    """key on and key off with the curve speed rule on, each with its own state over all frames. Rows: output on, output off, urgency, curve rule active"""
-    on, off = self.planner('{"curve_speed": true}'), self.planner('{"curve_speed": true, "urgent_release": false}')
+  def drive_pair(self, frames, curve_speed=True):
+    """key on and key off, each with its own state over all frames: with the curve speed rule on and plan_drop off, or the defaults (the other way
+    round). Rows: output on, output off, urgency, curve rule active"""
+    tune = {'curve_speed': True, 'plan_drop': False} if curve_speed else {}
+    on, off = self.planner(json.dumps(tune)), self.planner(json.dumps({**tune, 'urgent_release': False}))
+    self.assertEqual((on.curve_rule is not None, on.model_gate.plan_drop), (curve_speed, not curve_speed))
     on.v_desired_filter.x = off.v_desired_filter.x = 20.0  # engaged at the car's speed
     out = []
     for kw in frames:
@@ -445,12 +456,12 @@ class TestUrgentRelease(unittest.TestCase):
       # the hold changes the output only: the planner's own state is the key-off planner's
       self.assertAlmostEqual(on.a_cruise, off.a_cruise, delta=1e-9)
       self.assertAlmostEqual(on.v_desired_filter.x, off.v_desired_filter.x, delta=1e-9)
-      out.append((float(on.output_a_target), float(off.output_a_target), on.urgency, off.curve_rule.active))
+      out.append((float(on.output_a_target), float(off.output_a_target), on.urgency, off.curve_rule is not None and off.curve_rule.active))
     return np.array(out, dtype=float)
 
   def test_never_above_key_off_on_random_drives(self):
     for moves in (False, True):  # the set speed stays / moves during the drive
-      lower = 0
+      lower = lower_default = 0
       for seed in range(6):
         with self.subTest(moves=moves, seed=seed):
           rng = np.random.default_rng(seed)
@@ -467,10 +478,14 @@ class TestUrgentRelease(unittest.TestCase):
               vset = float(rng.uniform(50, 100))
             frames.append({'v_ego': v, 'v_cruise_kph': vset, 'a_e2e': float(-0.5 + 0.3 * np.sin(k / 15)), 'yaw': yaw,
                            'plan_a': hard_plan(hard) if hard else None, 'plan_v': stop_plan(v) if stop else None, 'gas': bool(rng.random() < 0.003)})
-          x = self.drive_pair(frames)
+          x = self.drive_pair(copy.deepcopy(frames))
           self.assertLessEqual((x[:, 0] - x[:, 1]).max(), 1e-9)
           lower += np.sum(x[:, 0] < x[:, 1] - 0.1)
+          x = self.drive_pair(frames, curve_speed=False)
+          self.assertLessEqual((x[:, 0] - x[:, 1]).max(), 1e-9)
+          lower_default += np.sum(x[:, 0] < x[:, 1] - 0.1)
       self.assertGreater(lower, 1000)
+      self.assertGreater(lower_default, 1000)
 
   def test_never_above_key_off_over_many_frames(self):
     # a curve need that drops out for a while, an urgent flicker just before it drops out (the hold must not end the curve speed rule)
@@ -566,18 +581,23 @@ class TestGlide(unittest.TestCase):
   def test_a_glide_does_not_take_a_stop_away(self):
     # the review of 12-22: the model already asks for a light braking, so the glide brings the car below the arming speed of the early braking (6 m/s)
     # before the plan shows the stop
-    stopped, armed, _ = self.approach('{"glide": false}')
+    # (plan_drop off: it slows the car before the plan shows the stop too, and has its own allowance; TestPlanDrop tests that one)
+    stopped, armed, _ = self.approach('{"plan_drop": false, "glide": false}')
     self.assertTrue(stopped and armed > 6.0)
-    stopped, armed, _ = self.approach()
+    stopped, armed, _ = self.approach('{"plan_drop": false}')
     self.assertTrue(stopped and armed < 6.0)
-    self.assertEqual(self.approach(short=False)[:2], (False, None))  # (the planner without glide.short: the stop is lost)
+    self.assertEqual(self.approach('{"plan_drop": false}', short=False)[:2], (False, None))  # (the planner without glide.short: the stop is lost)
+    for tune in ('{}', '{"glide": false}'):  # with plan_drop (the default)
+      self.assertTrue(self.approach(tune)[0], tune)
 
   def test_nor_after_a_gap_in_the_plan(self):
     kw = {'gap': (50.0, 2.0)}  # (the gate holds for 1.5 s, so it closes)
-    self.assertTrue(self.approach('{"glide": false}', **kw)[0])
-    stopped, armed, closed = self.approach(**kw)
+    self.assertTrue(self.approach('{"plan_drop": false, "glide": false}', **kw)[0])
+    stopped, armed, closed = self.approach('{"plan_drop": false}', **kw)
     self.assertTrue(stopped and closed and armed < 6.0)
-    self.assertEqual(self.approach(short=False, **kw)[:2], (False, None))
+    self.assertEqual(self.approach('{"plan_drop": false}', short=False, **kw)[:2], (False, None))
+    for tune in ('{}', '{"glide": false}'):  # with plan_drop (the default)
+      self.assertTrue(self.approach(tune, **kw)[0], tune)
 
   def test_never_above_the_planner_without_it_and_nothing_else_moves(self):
     # each planner keeps its own state over all frames; the hold after urgent braking and the curve speed rule are at work too
@@ -651,17 +671,24 @@ class TestPlannerModes(unittest.TestCase):
 
   # ---- mode 3 (controller 4) ----
   def test_mode_3_gate_closed_is_the_cruise_law_alone(self):
-    # plain cruising: the model would drive slower (request -0.4, plan 15 % below the car) but plans no slowdown for anything
+    # plain cruising: the model would drive slower (request -0.4, plan 10 % below the car, less than 5 mph) but plans no slowdown for anything.
+    # Without plan_drop the same with a plan 15 % (7 mph) below the car
+    for tune, ratio in ((None, 0.9), ('{"plan_drop": false}', 0.85)):
+      self.gate_closed(tune, ratio)
+    p = run(3, n=30, prime=True, a_e2e=-0.4, plan_v=preference_plan(20.0, 0.85), v_cruise_kph=72.0)
+    self.assertEqual((p.model_gate.on, p.model_gate.trigger), (True, 'plan drop'))
+
+  def gate_closed(self, tune, ratio):
     FakeMpc.a_mpc = -2.0
     for a_e2e in (-0.4, 0.3, 1.2):
-      with self.subTest(a_e2e=a_e2e):
-        p = run(3, n=30, prime=True, a_e2e=a_e2e, plan_v=preference_plan(20.0, 0.85), v_cruise_kph=100.0)
+      with self.subTest(a_e2e=a_e2e, tune=tune):
+        p = run(3, n=30, prime=True, tune=tune, a_e2e=a_e2e, plan_v=preference_plan(20.0, ratio), v_cruise_kph=100.0)
         self.assertFalse(p.model_gate.on)
         self.assertEqual(p.mpc.source, Source.cruise)
         self.assertAlmostEqual(p.output_a_target, p.a_cruise, places=6)  # the optimizer (-2.0) and the model do not count
         self.assertGreater(p.output_a_target, 0.0)  # 20 m/s, set 27.8 m/s: it asks for more speed
     # at the set speed the cruise law asks for nothing and the model's own request (-0.4) is still not in the output
-    p = run(3, n=30, prime=True, a_e2e=-0.4, plan_v=preference_plan(20.0, 0.85), v_cruise_kph=72.0)
+    p = run(3, n=30, prime=True, tune=tune, a_e2e=-0.4, plan_v=preference_plan(20.0, ratio), v_cruise_kph=72.0)
     self.assertAlmostEqual(p.output_a_target, p.a_cruise, places=6)
     self.assertGreater(p.output_a_target, -0.1)
 
@@ -702,9 +729,9 @@ class TestPlannerModes(unittest.TestCase):
         p.update(make_sm(a_e2e=0.3, personality=log.LongitudinalPersonality.standard))
       boost.assert_called_once()
 
-  def test_mode_3_curve_offset_is_kept_and_opens_the_gate(self):
+  def test_mode_3_curve_offset_is_kept_and_opens_the_gate_without_plan_drop(self):
     FakeMpc.a_mpc = -2.0
-    p = planner(3)
+    p = tuned_planner('{"plan_drop": false}')
     with mock.patch.object(p.curve_speed, 'update', return_value=-0.35):
       for _ in range(30):  # (the onset ramp takes a few frames)
         p.update(make_sm(a_e2e=0.3, v_cruise_kph=72.0))
@@ -712,7 +739,7 @@ class TestPlannerModes(unittest.TestCase):
     self.assertEqual(p.model_gate.trigger, 'curve')
     self.assertAlmostEqual(p.output_a_target, 0.3 - 0.35, places=6)
     # the model's own request below the cruise law, plus the offset
-    p = planner(3)
+    p = tuned_planner('{"plan_drop": false}')
     with mock.patch.object(p.curve_speed, 'update', return_value=-0.5):
       for _ in range(40):  # (the onset ramp takes a few frames)
         p.update(make_sm(a_e2e=-0.2, v_cruise_kph=72.0))
@@ -882,7 +909,7 @@ class TestPlannerModes(unittest.TestCase):
 class TestTuneSwitches(unittest.TestCase):
   """the live tune in the planner: its switches, and nothing else of it changes the planner"""
   DEFAULTS = {'urgent': True, 'urgent_release': True, 'stop_target': True, 'early_brake': True, 'steady_stop': True, 'curve_drop': True,
-              'curve_speed': True, 'glide': True}
+              'plan_drop': True, 'plan_drop_curve': False, 'copy_go': False, 'curve_speed': False, 'glide': True}
 
   @staticmethod
   def parts(tune, **patch):
@@ -893,6 +920,7 @@ class TestTuneSwitches(unittest.TestCase):
       p = planner(3)
     return {'urgent': p.urgent_rule is not None, 'urgent_release': p.urgent_release is not None, 'stop_target': p.stop_rule.stop_target,
             'early_brake': p.stop_rule.early_brake, 'steady_stop': p.stop_rule.steady_stop, 'curve_drop': p.model_gate.curve_drop,
+            'plan_drop': p.model_gate.plan_drop, 'plan_drop_curve': p.model_gate.plan_drop_curve, 'copy_go': p.model_gate.copy_go,
             'curve_speed': p.curve_rule is not None, 'glide': p.glide is not None}
 
   def test_each_switch_works_alone(self):
@@ -901,6 +929,7 @@ class TestTuneSwitches(unittest.TestCase):
       for value in (False, True):
         want = {**self.DEFAULTS, key: value}
         want['urgent_release'] = want['urgent_release'] and want['urgent']  # (there is nothing to hold without the rule)
+        want['plan_drop_curve'] = want['plan_drop_curve'] and want['plan_drop']  # (a part of plan_drop)
         self.assertEqual(self.parts(json.dumps({key: value})), want, (key, value))
 
   def test_a_tune_that_cannot_be_read_gives_the_defaults(self):
@@ -921,8 +950,8 @@ class TestTuneSwitches(unittest.TestCase):
                'curve_speed_jerk': 0.5, 'curve_speed_share': 0.9, 'curve_speed_tol': 0.0, 'curve_speed_steer': False}
     for key in (*removed, 'nope'):
       with mock.patch.object(P.carlog, 'error') as err:
-        got = self.parts(json.dumps({key: removed.get(key, 1), 'curve_speed': False, 'glide': True}))
-      self.assertEqual(got, {**self.DEFAULTS, 'curve_speed': False, 'glide': True}, key)
+        got = self.parts(json.dumps({key: removed.get(key, 1), 'curve_speed': True, 'glide': False}))
+      self.assertEqual(got, {**self.DEFAULTS, 'curve_speed': True, 'glide': False}, key)
       self.assertEqual([(c.args[0]['key'], c.args[0]['reason']) for c in err.call_args_list], [(key, 'unknown key')])
     with mock.patch.object(lp, 'Params') as params:
       params.return_value.get.return_value = json.dumps({**removed, 'curve_speed': True})
@@ -933,9 +962,9 @@ class TestTuneSwitches(unittest.TestCase):
 
 class TestCurveDrop(unittest.TestCase):
   """controller 4's model gate, trigger 'curve drop': the planner hands it the lateral acceleration that the model's path predicts, and reads the
-  switch from the live tune at its start"""
+  switch from the live tune at its start. It acts only without plan_drop (the kill switch of plan_drop brings it back)"""
 
-  def planner(self, tune=None, mode=3, **patch):
+  def planner(self, tune='{"plan_drop": false}', mode=3, **patch):
     with mock.patch.object(lp, 'Params', **patch) as P:
       P.return_value.get.return_value = tune
       return planner(mode)
@@ -969,8 +998,8 @@ class TestCurveDrop(unittest.TestCase):
     self.assertTrue(p.model_gate.on)
 
   def test_the_kill_switch_gives_the_planner_as_it_was(self):
-    p = self.planner('{"curve_drop": false, "curve_speed": false}')  # (the curve speed rule would see the curve too)
-    q = self.planner('{"curve_drop": false, "curve_speed": false}')
+    p = self.planner('{"plan_drop": false, "curve_drop": false, "curve_speed": false}')  # (the curve speed rule would see the curve too)
+    q = self.planner('{"plan_drop": false, "curve_drop": false, "curve_speed": false}')
     for k in range(60):
       p.update(self.curve_sm())
       q.update(self.curve_sm(yaw_rate=0.0))  # the curve changes nothing: the output frame for frame
@@ -988,7 +1017,7 @@ class TestCurveDrop(unittest.TestCase):
 
 
 class TestCurveSpeedRule(unittest.TestCase):
-  """controller 4's curve speed rule (stock_acc_curve_speed.py): on unless the live tune says {"curve_speed": false}; it only lowers the request"""
+  """controller 4's curve speed rule (stock_acc_curve_speed.py): off unless the live tune says {"curve_speed": true}; it only lowers the request"""
 
   def planner(self, tune=None, **patch):
     with mock.patch.object(lp, 'Params', **patch) as P:
@@ -1011,13 +1040,14 @@ class TestCurveSpeedRule(unittest.TestCase):
       self.assertEqual(p.output_a_target, q.output_a_target, k)
       self.assertFalse(p.model_gate.on)
 
-  def test_on_by_default(self):
-    p, q = self.planner(), self.planner('{"curve_speed": true}')
-    for k in range(60):
-      p.update(self.sharp_sm())
-      q.update(self.sharp_sm())
-      self.assertEqual(p.output_a_target, q.output_a_target, k)
-    self.assertTrue(p.curve_rule.active)
+  def test_off_by_default(self):
+    for tune in (None, '{}', '{"curve_speed": 1}', 'not json'):
+      p, q = self.planner(tune), self.planner('{"curve_speed": false}')
+      self.assertIsNone(p.curve_rule)
+      for k in range(60):
+        p.update(self.sharp_sm())
+        q.update(self.sharp_sm())
+        self.assertEqual(p.output_a_target, q.output_a_target, k)
 
   def test_on_it_lowers_the_request_before_the_curve(self):
     p, q = self.planner('{"curve_speed": true}'), self.planner('{"curve_speed": false}')
@@ -1035,8 +1065,8 @@ class TestCurveSpeedRule(unittest.TestCase):
     self.assertLess(outs[-1][0], 0.0)
     self.assertLessEqual(max(abs(d) for d in np.diff([a for a, _ in outs[4:]])), 0.05 + 1e-6)  # the jerk limit
 
-  def test_an_unreadable_param_leaves_it_on(self):
-    self.assertIsNotNone(self.planner(side_effect=RuntimeError("no params")).curve_rule)
+  def test_an_unreadable_param_leaves_it_off(self):
+    self.assertIsNone(self.planner(side_effect=RuntimeError("no params")).curve_rule)
 
   def test_reset_and_the_accelerator_reset_it(self):
     for how in ('reset', 'gas', 'override'):
@@ -1266,12 +1296,12 @@ def make_sm_sent(**kw):
 
 
 class TestPlanDrop(unittest.TestCase):
-  """the live tune key plan_drop in the planner"""
+  """the live tune key plan_drop in the planner (on by default)"""
 
   @staticmethod
   def run_drop(tune, n, drop=3.0, sent=0.1, fresh=True, v=16.0, curve_offset=0.0, a_e2e=-0.5, yaw_rate=0.0):
     with mock.patch.object(lp, 'Params') as P:
-      P.return_value.get.return_value = json.dumps({'curve_speed': False, **tune})
+      P.return_value.get.return_value = json.dumps({'curve_speed': False, 'plan_drop': False, 'plan_drop_curve': False, **tune})
       p = planner(3)
     p.v_desired_filter.x = v
     p.curve_speed.update = lambda *a: curve_offset
@@ -1285,6 +1315,13 @@ class TestPlanDrop(unittest.TestCase):
       p.update(sm)
       out.append(float(p.output_a_target))
     return p, out
+
+  def test_on_by_default(self):
+    for tune in (None, '{}', '{"glide": true}', '{"plan_drop": 1}', 'not json'):
+      self.assertTrue(tuned_planner(tune).model_gate.plan_drop, tune)
+    self.assertFalse(tuned_planner('{"plan_drop": false}').model_gate.plan_drop)
+    with mock.patch.object(lp, 'Params', side_effect=RuntimeError("no params")):
+      self.assertTrue(planner(3).model_gate.plan_drop)
 
   def test_the_switch(self):
     p, out = self.run_drop({}, 60)
@@ -1325,7 +1362,7 @@ class TestPlanDrop(unittest.TestCase):
       sm['carOutput'].actuatorsOutput.accel, sm.alive, sm.valid['carOutput'] = kw['a_ego'], {'carOutput': True}, True
       return sm
     kw = {'v0': 8.5, 'v_low': 5.27, 'a_model': -0.3, 'late': 20.0, 'xs': 100.0}
-    tune = '{"curve_drop": false, "curve_speed": false, "plan_drop": %s}'
+    tune = '{"curve_drop": false, "curve_speed": false, "plan_drop_curve": false, "plan_drop": %s}'
     with mock.patch.object(sys.modules[__name__], 'make_sm', sm_sent):
       self.assertTrue(g.approach(tune % 'false', **kw)[0])
       stopped, armed, _ = g.approach(tune % 'true', **kw)
