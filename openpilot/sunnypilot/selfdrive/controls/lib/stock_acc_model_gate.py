@@ -76,11 +76,15 @@ hands over the model's own request without the curve offset.
 
 The small curve slowdown of the plan drop mode (live tune key "plan_drop_curve", off by default, no effect without plan_drop; user decision of 12-31 after the
 first drive): PlanDropCurve, comma's curve offset (CurveSpeed) at a lower limit, in proportion to the predicted lateral acceleration (an on/off offset switches
-many times in a bend that is right at the limit) and only above the speed floor. It is a part of the new layer alone, the base does not know it. An offset
-below CURVE_ON, held for OPEN_S, opens the layer with the trigger 'curve offset'. The curve keeps it (any open gate, above the speed floor) while the
-prediction is at least PLAN_DROP_CURVE_LAT_KEEP or the offset is below CURVE_KEEP, plus HOLD_S: the offset slows the car to a prediction of about
-PLAN_DROP_CURVE_LAT, and the car must not speed up again before the bend is over. The offset is out within the hold, so a release never begins with it. The
-least times, the fade and the release are those of the plan drop. In every open state the layer aims at the model's request plus the offset
+many times in a bend that is right at the limit) and only above the speed floor. Its size comes from the whole look-ahead. Its end comes from the part of
+the path that is at least PLAN_DROP_CURVE_FROM_S ahead (user decision of 12-31: brake into the turn, then accelerate while finishing it): about 3 s before the
+end of the bend the offset goes out, and the release follows after the hold. That part is judged at the speed that the car had when the slowdown began: the
+slower car alone must not look like the end of the bend (in a long loop the car would be released, speed up and be slowed again). That speed is kept over
+gaps of up to HOLD_S: the prediction flickers around the limit, and the gate stays open over such a gap too. It is a part of the new
+layer alone, the base does not know it. An offset below CURVE_ON, held for OPEN_S, opens the layer with the trigger 'curve offset'. The curve keeps it (any
+open gate, above the speed floor) while the bend continues or the offset is below CURVE_KEEP, plus HOLD_S. The offset is out within the hold, so a release
+never begins with it. The least times, the fade and the release are those of the plan drop. In every open state the layer aims at the model's request plus
+the offset
 (also while the base is open: the offset was a part of the model's request before this mode), and it is still never above the base's request.
 
 Known behaviour: GO_A (+0.1 m/s^2, the gate lets go of a stop) is above the tuned law's own restart request (RESTART_A 0.05). While the gate is
@@ -137,20 +141,23 @@ PLAN_DROP_RELEASE_MAX_S = 3.0  # s, the hand-over back ends after this time at t
 PLAN_DROP_SHORT_S = 5.0    # s, `short` (how much slower the car is because of this mode) is forgotten when the gate has been closed for this long ...
 PLAN_DROP_SHORT_V = 1.0    # m/s, ... and below this speed
 PLAN_DROP_CURVE_LAT = 2.0  # m/s^2, plan_drop_curve: the curve offset begins at this predicted lateral acceleration (pred_lat_accel()) ...
-PLAN_DROP_CURVE_LAT_FULL = 2.4  # ... and has its full size from this on
-PLAN_DROP_CURVE_LAT_KEEP = 1.8  # m/s^2, the curve keeps the gate open from this on
+PLAN_DROP_CURVE_LAT_FULL = 2.2  # ... and has its full size from this on
+PLAN_DROP_CURVE_FROM_S = 3.0  # s, the bend continues while the model's path from this time on (pred_lat_accel() with this start) ...
+PLAN_DROP_CURVE_LAT_KEEP = 1.8  # m/s^2, ... has at least this, at the speed that the car had when the slowdown began
+PLAN_DROP_CURVE_REF_MAX = 2.0  # ... which counts at most this much: with less than 0.9 m/s^2 at the car's own speed (a road bank) no bend continues
 PLAN_DROP_CURVE_A = 0.5    # m/s^2, the full size of the offset (CurveSpeed's MAX_ACCEL_OFFSET) ...
 PLAN_DROP_CURVE_J = 0.5    # m/s^3, ... and its rate, both ways (MAX_OFFSET_JERK): one second in, one second out
 SOFT_TRIGGERS = ('plan drop', 'curve offset')  # the triggers of the plan drop mode's own layer
 
 
-def pred_lat_accel(model, roll: float) -> float:
+def pred_lat_accel(model, roll: float, from_s: float = 0.0) -> float:
   """the largest predicted lateral acceleration |v * yaw_rate - g * roll| over the model's points before LOOKAHEAD_S: the value that
-  CurveSpeed.update compares with its MAX_LAT_ACCEL, from the same inputs (modelV2 and the planner's roll). 0 when there is none"""
+  CurveSpeed.update compares with its MAX_LAT_ACCEL, from the same inputs (modelV2 and the planner's roll). 0 when there is none.
+  from_s: only the points from this time on"""
   best = 0.0
   for t, v, yaw_rate in zip(model.position.t, model.velocity.x, model.orientationRate.z, strict=False):
     lat = abs(v * yaw_rate - ACCELERATION_DUE_TO_GRAVITY * roll)
-    if t < LOOKAHEAD_S and lat > best:  # (nan is never larger)
+    if from_s <= t < LOOKAHEAD_S and lat > best:  # (nan is never larger)
       best = lat
   return float(best)
 
@@ -159,17 +166,28 @@ class PlanDropCurve:
   """the small curve slowdown of the plan drop mode: an offset (0 to -PLAN_DROP_CURVE_A) on the model's request. update() once per frame"""
   def __init__(self, dt: float = DT):
     self.dt = dt
+    self.hold_n = round(HOLD_S / dt)
     self.reset()
 
   def reset(self) -> None:
     self.offset = 0.0
     self.target = 0.0
+    self.active = False      # a slowdown has begun in this bend ...
+    self.v_ref = math.nan    # ... at this speed (not active: the speed of this frame)
+    self.continues = False
+    self._gap = 0            # frames since the bend continued
 
-  def update(self, above: bool, pred_lat: float) -> float:
-    """above: the car is faster than the speed floor of the plan drop"""
+  def update(self, above: bool, v: float, pred_lat: float, pred_ahead: float) -> float:
+    """above: the car is faster than the speed floor of the plan drop; v: its speed; pred_lat: pred_lat_accel(); pred_ahead: the same from
+    PLAN_DROP_CURVE_FROM_S on (nan: no curve)"""
+    if not self.active:
+      self.v_ref = v
+    self.continues = above and pred_ahead * min((max(self.v_ref, v) / v) ** 2, PLAN_DROP_CURVE_REF_MAX) >= PLAN_DROP_CURVE_LAT_KEEP
     self.target = 0.0
-    if above and pred_lat > PLAN_DROP_CURVE_LAT:  # (nan: no curve)
+    if self.continues and pred_lat > PLAN_DROP_CURVE_LAT:
       self.target = -PLAN_DROP_CURVE_A * min((pred_lat - PLAN_DROP_CURVE_LAT) / (PLAN_DROP_CURVE_LAT_FULL - PLAN_DROP_CURVE_LAT), 1.0)
+    self._gap = 0 if self.continues else self._gap + 1
+    self.active = self.target < 0.0 or (self.active and self._gap <= self.hold_n)
     step = PLAN_DROP_CURVE_J * self.dt
     self.offset = min(max(self.target, self.offset - step), self.offset + step)
     return self.offset
@@ -184,7 +202,8 @@ class StockAccModelGate:
     self.hold_n = round(HOLD_S / dt)
     self.stop_hold_n = round(STOP_HOLD_S / dt)
     self.plan_drop = plan_drop
-    self._curve = PlanDropCurve(dt) if plan_drop and plan_drop_curve else None
+    self.plan_drop_curve = plan_drop and plan_drop_curve  # (no effect without plan_drop)
+    self._curve = PlanDropCurve(dt) if self.plan_drop_curve else None
     self._quiet = False  # the base of the plan drop mode does not log its edges
     self._base: StockAccModelGate | None = None
     if plan_drop:  # the gate without the new trigger and without curves (see the module text)
@@ -200,6 +219,7 @@ class StockAccModelGate:
     return self.on if self._base is None else self._base.on
 
   def reset(self) -> None:
+    self._pred_ahead = math.nan  # plan_drop_curve: the prediction of this frame
     if getattr(self, 'on', False):
       self.on = False
       self._edge(math.nan, math.nan, math.nan, math.nan)
@@ -283,7 +303,10 @@ class StockAccModelGate:
     low = min(plan[PLAN_FROM_IDX:])
     return float(low) if math.isfinite(low) else math.nan
 
-  def update(self, v_ego: float, plan_v, should_stop: bool, curve_offset: float, a_model: float, a_ego: float, pred_lat: float = 0.0) -> bool:
+  def update(self, v_ego: float, plan_v, should_stop: bool, curve_offset: float, a_model: float, a_ego: float, pred_lat: float = 0.0,
+             pred_ahead: float = math.nan) -> bool:
+    """pred_lat: pred_lat_accel(); pred_ahead (only plan_drop_curve): the same from PLAN_DROP_CURVE_FROM_S on"""
+    self._pred_ahead = pred_ahead
     if self._base is not None:
       return self._update_plan_drop(v_ego, plan_v, should_stop, curve_offset, a_model, a_ego, pred_lat)
     v = max(float(v_ego), 0.0)
@@ -427,8 +450,8 @@ class StockAccModelGate:
     above = v > PLAN_DROP_ABS / OPEN_FRAC
     bend = False
     if self._curve is not None:
-      self._offset = curve_offset = self._curve.update(above, pred_lat)  # (the planner's own curve offset has no part in this mode)
-      bend = pred_lat >= PLAN_DROP_CURVE_LAT_KEEP or self._offset < CURVE_KEEP
+      self._offset = curve_offset = self._curve.update(above, v, pred_lat, self._pred_ahead)  # (the planner's own curve offset has no part in this mode)
+      bend = self._curve.continues or self._offset < CURVE_KEEP
     keeps = above and (drop > PLAN_DROP_KEEP * PLAN_DROP_ABS or bend)
     self._lock = max(self._lock - 1, 0)
     if not self.on:
@@ -465,7 +488,9 @@ class StockAccModelGate:
         self._release = 1
         self._released = False
         cloudlog.info({"event": "stock-like cruise model gate release", "v_ego": round(v, 2),
-                       "a_from": round(self._req, 2) if math.isfinite(self._req) else None, "seconds_on": round(self._on_frames * self.dt, 1)})
+                       "a_from": round(self._req, 2) if math.isfinite(self._req) else None,
+                       "pred_ahead": round(self._pred_ahead, 2) if math.isfinite(self._pred_ahead) else None, "v_ref": self._log_v_ref(v),
+                       "seconds_on": round(self._on_frames * self.dt, 1)})
       else:
         self._close_plan_drop(v, low, curve_offset, pred_lat)
     return self.on
@@ -508,6 +533,10 @@ class StockAccModelGate:
   def _fade_rate(gap: float) -> float:
     return min(max(gap / PLAN_DROP_FADE_S, PLAN_DROP_RATE_MIN), PLAN_DROP_RATE_MAX)
 
+  def _log_v_ref(self, v: float) -> float | None:
+    """the speed at which the curve slowdown judges the bend, when it is not the car's speed"""
+    return round(self._curve.v_ref, 2) if self._curve is not None and self._curve.active and abs(self._curve.v_ref - v) >= 0.005 else None
+
   def _edge(self, v: float, low: float, curve_offset: float, pred_lat: float) -> None:
     if self._quiet:
       return
@@ -516,4 +545,5 @@ class StockAccModelGate:
       return round(float(x), n) if math.isfinite(x) else None
     cloudlog.info({"event": "stock-like cruise model gate", "on": self.on, "trigger": self.trigger if self.on else "",
                    "v_ego": num(v, 2), "plan_min": num(low, 2), "curve_offset": num(curve_offset, 3), "pred_lat": num(pred_lat, 2),
+                   "pred_ahead": num(self._pred_ahead, 2), "v_ref": self._log_v_ref(v),
                    "seconds_on": round(self._on_frames * DT, 1) if not self.on else 0.0})

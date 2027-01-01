@@ -24,7 +24,7 @@ from openpilot.sunnypilot.selfdrive.controls.lib.nnlc.helpers import MOCK_MODEL_
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_dep_helpers import build_speed_dep_bp
 from openpilot.sunnypilot.selfdrive.controls.lib.stock_acc_curve_speed import StockAccCurveSpeed
 from openpilot.sunnypilot.selfdrive.controls.lib.stock_acc_glide import SHORT_MAX, StockAccGlide
-from openpilot.sunnypilot.selfdrive.controls.lib.stock_acc_model_gate import StockAccModelGate, pred_lat_accel
+from openpilot.sunnypilot.selfdrive.controls.lib.stock_acc_model_gate import PLAN_DROP_CURVE_FROM_S, StockAccModelGate, pred_lat_accel
 from openpilot.sunnypilot.selfdrive.controls.lib.stock_acc_stop_target import StockAccStopTarget
 from openpilot.sunnypilot.selfdrive.controls.lib.stock_acc_urgency import StockAccUrgency, StockAccUrgentRelease, lower_request
 from opendbc.sunnypilot.car.interfaces import get_speed_dep_config
@@ -238,13 +238,16 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
       # acceleration that the model's path predicts (CurveSpeed's formula, its own copy: it works also when Smart Cruise Control Vision
       # replaces CurveSpeed and the curve offset is always 0)
       pred_lat = pred_lat_accel(sm['modelV2'], sm['vehicleParameters'].roll)
+      pred_ahead = math.nan
+      if self.model_gate.plan_drop_curve:  # only what is still some seconds ahead: the car may accelerate while it finishes the bend
+        pred_ahead = pred_lat_accel(sm['modelV2'], sm['vehicleParameters'].roll, PLAN_DROP_CURVE_FROM_S)
       if self.model_gate.copy_go:
         self._watch_car_go(sm)
       if self.model_gate.plan_drop:  # the model's own request, without the curve offset (plan_drop_curve: the gate has its own)
         self._watch_sent(sm)
         output_a_target_e2e = sm['modelV2'].action.desiredAcceleration
       model_gate_on = not reset_state and self.model_gate.update(v_ego, sm['modelV2'].velocity.x, output_should_stop_e2e, curve_offset,
-                                                                  output_a_target_e2e, sm['carState'].aEgo, pred_lat)
+                                                                  output_a_target_e2e, sm['carState'].aEgo, pred_lat, pred_ahead)
       # gentle onset: when the gate opens the model's request starts at this planner's own request and falls to the model's at a limited
       # rate that grows with depth, as a transition only (none for the stop triggers). The cruise law's output is the planner's request while closed
       output_a_target_e2e = self.model_gate.onset(output_a_target_e2e, self.a_cruise)
