@@ -74,8 +74,9 @@ reset. The planner adds it to the glide's, at most SHORT_MAX together, for the a
 The predicted lateral acceleration has no part: curve and curve drop are off, and the planner
 hands over the model's own request without the curve offset.
 
-The small curve slowdown of the plan drop mode (live tune key "plan_drop_curve", off by default, no effect without plan_drop; user decision of 12-31 after the
-first drive): PlanDropCurve, comma's curve offset (CurveSpeed) at a lower limit, in proportion to the predicted lateral acceleration (an on/off offset switches
+The small curve slowdown of the plan drop mode (live tune key "plan_drop_curve" and the user setting HyundaiStockAccCurveSlowdown, on by default, no effect
+without plan_drop; user decision of 12-31 after the first drive): PlanDropCurve, comma's curve offset (CurveSpeed) at a lower limit, in proportion to
+the predicted lateral acceleration (an on/off offset switches
 many times in a bend that is right at the limit) and only above the speed floor. Its size comes from the whole look-ahead. Its end comes from the part of
 the path that is at least PLAN_DROP_CURVE_FROM_S ahead (user decision of 12-31: brake into the turn, then accelerate while finishing it): about 3 s before the
 end of the bend the offset goes out, and the release follows after the hold. That part is judged at the speed that the car had when the slowdown began: the

@@ -909,7 +909,7 @@ class TestPlannerModes(unittest.TestCase):
 class TestTuneSwitches(unittest.TestCase):
   """the live tune in the planner: its switches, and nothing else of it changes the planner"""
   DEFAULTS = {'urgent': True, 'urgent_release': True, 'stop_target': True, 'early_brake': True, 'steady_stop': True, 'curve_drop': True,
-              'plan_drop': True, 'plan_drop_curve': False, 'copy_go': False, 'curve_speed': False, 'glide': True}
+              'plan_drop': True, 'plan_drop_curve': True, 'copy_go': False, 'curve_speed': False, 'glide': True}
 
   @staticmethod
   def parts(tune, **patch):
@@ -1032,7 +1032,8 @@ class TestCurveSpeedRule(unittest.TestCase):
     return sm
 
   def test_the_kill_switch_gives_the_planner_without_it(self):
-    p, q = self.planner('{"curve_speed": false}'), self.planner('{"curve_speed": false}')
+    tune = '{"curve_speed": false, "plan_drop_curve": false}'  # (the gate's own small curve slowdown would see the curve too)
+    p, q = self.planner(tune), self.planner(tune)
     self.assertIsNone(p.curve_rule)
     for k in range(60):
       p.update(self.sharp_sm())
@@ -1301,7 +1302,7 @@ class TestPlanDrop(unittest.TestCase):
   @staticmethod
   def run_drop(tune, n, drop=3.0, sent=0.1, fresh=True, v=16.0, curve_offset=0.0, a_e2e=-0.5, yaw_rate=0.0):
     with mock.patch.object(lp, 'Params') as P:
-      P.return_value.get.return_value = json.dumps({'curve_speed': False, 'plan_drop': False, 'plan_drop_curve': False, **tune})
+      P.return_value.get.return_value = None if tune is None else json.dumps({'curve_speed': False, 'plan_drop': False, 'plan_drop_curve': False, **tune})
       p = planner(3)
     p.v_desired_filter.x = v
     p.curve_speed.update = lambda *a: curve_offset
@@ -1345,6 +1346,7 @@ class TestPlanDrop(unittest.TestCase):
     self.assertAlmostEqual(out[-1], -0.6, places=6)  # the model's own request and our offset (not the planner's)
     for tune in ({'plan_drop': True}, {'plan_drop_curve': True}, {}):
       self.assertFalse(self.run_drop(tune, 80, **kw)[0].model_gate.on, tune)
+    self.assertEqual(out, self.run_drop(None, 80, curve_offset=-0.4, **kw)[1])  # no tune: on by default
     self.assertFalse(self.run_drop(both, 80, **{**kw, 'yaw_rate': 1.7 / 16.0})[0].model_gate.on)
 
   def test_the_glide_starts_on_deep_only(self):
