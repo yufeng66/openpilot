@@ -16,7 +16,12 @@ It is made for the Hyundai Palisade and Kia Telluride with HDA II (2023-2025). H
 
 The settings of this branch are in one panel: **Settings → Fork Features**. Each switch named below is there.
 
-<!-- first setup: text comes later -->
+**First setup.** A device that is new to this branch gets a few settings once, after its first drive in a Palisade or Telluride with HDA II. They are set at the next restart of the device, so restart it once after the first drive:
+
+* the cruise controller **Stock+Model**. It drives only after you turn on sunnypilot Longitudinal Control (Alpha) and set Radar Tracks to Full Radar. These two stay your own choice;
+* the steering settings **Self-Tune**, **Enforce Torque Lateral Control**, the torque learner by speed and its matrix-based method.
+
+A setting that you already changed stays as it is. A device that ran this branch before is not touched. You can change each of these settings back in the settings at any time.
 
 * **The Palisade and the Telluride with HDA II.** sunnypilot steers the car. With sunnypilot Longitudinal Control (Alpha) it also controls the gas and the brake.
 * **The car's front radar under sunnypilot Longitudinal Control.** The setting "Radar Tracks" has three values: Off, Lead Only and Full Radar. "Draw Radar Tracks" shows the tracks on the driving screen.
