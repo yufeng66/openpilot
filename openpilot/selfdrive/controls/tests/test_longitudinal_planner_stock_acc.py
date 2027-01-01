@@ -1264,7 +1264,7 @@ class TestPlanDrop(unittest.TestCase):
   """the live tune key plan_drop in the planner"""
 
   @staticmethod
-  def run_drop(tune, n, drop=3.0, sent=0.1, fresh=True, v=16.0, curve_offset=0.0, a_e2e=-0.5):
+  def run_drop(tune, n, drop=3.0, sent=0.1, fresh=True, v=16.0, curve_offset=0.0, a_e2e=-0.5, yaw_rate=0.0):
     with mock.patch.object(lp, 'Params') as P:
       P.return_value.get.return_value = json.dumps({'curve_speed': False, **tune})
       p = planner(3)
@@ -1273,6 +1273,7 @@ class TestPlanDrop(unittest.TestCase):
     out = []
     for _ in range(n):
       sm = make_sm(v_ego=v, a_e2e=a_e2e, plan_v=[v] * 10 + [v - drop] * (ModelConstants.IDX_N - 10))
+      sm['modelV2'].orientationRate.z = [yaw_rate] * ModelConstants.IDX_N
       sm['carOutput'].actuatorsOutput.accel = sent
       sm.alive = {'carOutput': fresh}
       sm.valid['carOutput'] = True
@@ -1294,6 +1295,15 @@ class TestPlanDrop(unittest.TestCase):
     self.assertAlmostEqual(self.run_drop({'plan_drop': True}, 60, curve_offset=-0.4)[1][-1], -0.5, places=6)
     self.assertEqual(self.run_drop({'plan_drop': True}, 60, drop=0.0, curve_offset=-0.4)[0].model_gate.on, False)
     self.assertLess(self.run_drop({}, 60, drop=0.0, curve_offset=-0.4)[1][-1], -0.85)  # every other tune: as it was
+
+  def test_the_small_curve_slowdown(self):
+    both, kw = {'plan_drop': True, 'plan_drop_curve': True}, {'drop': 0.0, 'yaw_rate': 2.5 / 16.0, 'a_e2e': -0.1}
+    p, out = self.run_drop(both, 80, curve_offset=-0.4, **kw)
+    self.assertEqual(p.model_gate.trigger, 'curve offset')
+    self.assertAlmostEqual(out[-1], -0.6, places=6)  # the model's own request and our offset (not the planner's)
+    for tune in ({'plan_drop': True}, {'plan_drop_curve': True}, {}):
+      self.assertFalse(self.run_drop(tune, 80, **kw)[0].model_gate.on, tune)
+    self.assertFalse(self.run_drop(both, 80, **{**kw, 'yaw_rate': 1.9 / 16.0})[0].model_gate.on)
 
   def test_the_glide_starts_on_deep_only(self):
     p, _ = self.run_drop({'plan_drop': True}, 60)

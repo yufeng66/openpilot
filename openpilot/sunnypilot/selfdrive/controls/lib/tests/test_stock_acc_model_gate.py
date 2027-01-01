@@ -941,12 +941,24 @@ class TestPlanDrop(unittest.TestCase):
     self.assertEqual(ev, [('', True, 'plan drop'), (' release', None, None), ('', False, ''), ('', True, 'plan drop'), ('', True, 'deep'), ('', False, '')])
 
   def test_never_less_braking_than_the_gate_without_it(self):
+    seen = self.random_drives()
+    for name in (('plan drop', False, False), ('plan drop', False, True), ('deep', True, False), ('stop', True, False), ('plan stop', True, False)):
+      self.assertGreater(seen.get(name, 0), 200, name)
+
+  def test_nor_with_the_curve_offset(self):
+    seen = self.random_drives(True)
+    for name in (('curve offset', False, False), ('plan drop', False, False), ('deep', True, False), ('stop', True, False)):
+      self.assertGreater(seen.get(name, 0), 200, name)
+    self.assertGreater(seen.get(('curve offset', False, True), 0), 20)
+
+  def random_drives(self, curve=False):
     # random drives: the frame's request (the lower one of the planner's own and the open gate's) is never above that of the gate without the mode, and
     # wherever that gate is open this one is too, with the same name
     rng = np.random.default_rng(12)
     seen, lower = {}, 0
     for _ in range(300):
-      a, b = StockAccModelGate(plan_drop=True, copy_go=True), StockAccModelGate(curve_drop=False, copy_go=True)
+      pred = 0.0
+      a, b = StockAccModelGate(plan_drop=True, copy_go=True, plan_drop_curve=curve), StockAccModelGate(curve_drop=False, copy_go=True)
       v, drop, a_model, a_start, stop = float(rng.uniform(0.0, 35.0)), 0.0, 0.0, 0.5, False
       for _ in range(400):
         if rng.random() < 0.04:
@@ -957,6 +969,8 @@ class TestPlanDrop(unittest.TestCase):
           a_start = float(rng.uniform(-0.5, 2.0))
         stop = bool(rng.random() < (0.9 if stop else 0.004))
         v = max(0.0, v + 0.05 * float(rng.uniform(-3.0, 3.0)))
+        if curve and rng.random() < 0.02:
+          pred = float(rng.choice((0.0, 0.0, 0.0, 1.7, 1.9, 2.1, 3.0, math.nan)))
         if rng.random() < 0.002:
           a.reset()
           b.reset()
@@ -966,7 +980,7 @@ class TestPlanDrop(unittest.TestCase):
         req = []
         for g in (a, b):
           g.watch_car(*car)
-          on = g.update(v, model, stop, 0.0, m, 0.0)
+          on = g.update(v, model, stop, 0.0, m, 0.0, pred)
           x = g.onset(m, a_start)
           req.append(min(a_start, x) if on else a_start)
         self.assertLessEqual(req[0], req[1] + 1e-9)
@@ -976,9 +990,111 @@ class TestPlanDrop(unittest.TestCase):
         name = (a.on and a.trigger, b.on, a._release > 0)
         seen[name] = seen.get(name, 0) + 1
         lower += req[0] < req[1] - 0.05
-    for name in (('plan drop', False, False), ('plan drop', False, True), ('deep', True, False), ('stop', True, False), ('plan stop', True, False)):
-      self.assertGreater(seen.get(name, 0), 200, name)
     self.assertGreater(lower, 5000)
+    return seen
+
+  # ---- the small curve slowdown (plan_drop_curve)
+  def curve_gate(self, **kw):
+    return StockAccModelGate(plan_drop=True, plan_drop_curve=True, **kw)
+
+  def test_the_curve_offset(self):
+    c = G.PlanDropCurve()
+    was = 0.0
+    for pred, want in ((1.9, 0.0), (2.0, 0.0), (2.2, -0.25), (2.4, -0.5), (3.0, -0.5), (2.1, -0.125), (1.9, 0.0)):  # in proportion, at 0.5 m/s^3 both ways
+      n = np.arange(1, 26)
+      np.testing.assert_allclose([c.update(True, pred) for _ in n], was + np.sign(want - was) * np.minimum(0.025 * n, abs(want - was)), atol=1e-9)
+      was = want
+    for above, pred in ((False, 3.0), (True, math.nan)):  # below the speed floor, no prediction: out at the same rate
+      for _ in range(30):
+        c.update(True, 2.5)
+      np.testing.assert_allclose([c.update(above, pred) for _ in range(20)], -0.5 + 0.025 * np.arange(1, 21), atol=1e-9)
+    c.update(True, 2.5)
+    c.reset()
+    self.assertEqual((c.offset, c.target), (0.0, 0.0))
+
+  def test_the_curve_offset_opens_it(self):
+    for g in (StockAccModelGate(plan_drop=True), StockAccModelGate(plan_drop_curve=True, curve_drop=False)):  # each key alone
+      self.assertFalse(any(o[0] for o in self.frames(g, 100, 0.0, pred=2.5)))
+    g = self.curve_gate()
+    self.assertFalse(any(o[0] for o in self.frames(g, 100, 0.0, pred=1.95, curve=-0.5)))  # (the planner's own curve offset has no part)
+    self.assertFalse(any(o[0] for o in self.frames(g, 100, 0.0, pred=2.5, v=6.3)))  # the speed floor
+    g = self.curve_gate()
+    out = self.frames(g, 120, 0.0, a_model=0.1, a_start=0.5, sent=0.3, pred=2.4)
+    n = [o[1] for o in out].index('curve offset')
+    self.assertEqual(n, 2 + g.open_n - 1)  # the offset is below -0.05 in the third frame, then OPEN_S
+    self.assertEqual(out[n][2], 0.3)  # from what the car gets
+    step = -np.diff([o[2] for o in out[n:]]) / 0.05
+    self.assertLessEqual(step.max(), 0.7 + 1e-9)  # 0.3 to -0.4 in 1 s
+    self.assertGreaterEqual(step.min(), -1e-9)
+    self.assertAlmostEqual(out[n + 20][2], -0.4)  # the model's request and the offset
+    self.assertAlmostEqual(out[-1][2], -0.4)
+
+  def test_the_curve_offset_keeps_it_and_the_release(self):
+    g = self.curve_gate()
+    self.frames(g, 9, 0.0, pred=2.5)
+    self.assertEqual(g.trigger, 'curve offset')
+    while not g._release:
+      self.frames(g, 1, 0.0, a_model=0.0)
+    self.assertEqual(g._on_frames, g.min_on_n)
+    g = self.curve_gate()
+    self.frames(g, 200, 0.0, a_model=0.0, pred=2.5)
+    out = self.frames(g, 120, 0.0, a_model=0.0, a_start=0.5)
+    rel = [o[0] for o in out].index(False)
+    self.assertEqual(rel, 19 + g.hold_n + 20)  # the offset is out (-0.02) in 1 s, the hold, the release from 0 to 0.5
+    for pred in (1.8, 1.95):  # the offset is out, the bend is not over: no release, for any opening
+      for first in ({'pred': 2.5}, {'pred': 2.5, 'stop': True}):
+        g = self.curve_gate()
+        self.frames(g, 100, 0.0, a_model=0.0, **first)
+        self.assertTrue(all(o[0] for o in self.frames(g, 400, 0.0, a_model=0.0, pred=pred)))
+        self.assertEqual((g._release, g._offset, g._req), (0, 0.0, 0.0))
+    self.assertFalse(any(o[0] for o in self.frames(self.curve_gate(), 400, 0.0, pred=1.95)))  # ... but it does not open it
+    rng = np.random.default_rng(4)
+    for _ in range(40):  # a release never begins with an offset, whatever the prediction, the plan and the speed do
+      g, pred, drop, v = self.curve_gate(), 0.0, 0.0, 10.0
+      for _ in range(600):
+        pred = float(rng.choice((0.0, 1.7, 1.9, 2.03, 2.5))) if rng.random() < 0.03 else pred
+        drop = float(rng.choice((0.0, 0.0, 1.5, 2.5))) if rng.random() < 0.03 else drop
+        v = float(np.clip(v + rng.normal(0.0, 0.1), 5.5, 12.0))
+        self.frames(g, 1, drop, a_model=-0.2, v=v, pred=pred)
+        if g._release:
+          self.assertEqual(g._offset, 0.0)
+          break
+    self.assertGreaterEqual(np.diff([o[2] for o in out[:rel]]).min(), -1e-9)
+    self.assertLessEqual(np.diff([o[2] for o in out[:rel]]).max(), 0.05 + 1e-9)
+    g = self.curve_gate()  # the lockout is for both triggers
+    self.frames(g, 200, 0.0, pred=2.5)
+    while g.on:
+      self.frames(g, 1, 0.0, a_start=-0.6)
+    self.assertFalse(any(o[0] for o in self.frames(g, 55, 3.0, pred=2.5)))
+    self.assertTrue(self.frames(g, 12, 0.0, pred=2.5)[-1][0])
+
+  def test_the_base_takes_over_from_the_curve_offset(self):
+    for kw, name, n in (({'drop': 8.0}, 'deep', 5), ({'drop': 0.0, 'stop': True}, 'stop', 1)):
+      g = self.curve_gate()
+      self.frames(g, 12, 0.0, a_model=-1.0, a_start=1.0, pred=2.5)
+      self.assertEqual((g.trigger, g._fading), ('curve offset', True))
+      out = self.frames(g, 60, a_model=-1.0, a_start=1.0, pred=2.5, **kw)
+      self.assertEqual([o[1] for o in out[:n]], ['curve offset'] * (n - 1) + [name])
+      if name == 'stop':
+        self.assertLessEqual(out[0][2], -1.0)  # at once the model's request, and the offset comes on top
+      self.assertAlmostEqual(out[-1][2], -1.5)
+
+  def test_the_curve_offset_counts_in_short(self):
+    g = self.curve_gate()
+    self.frames(g, 100, 0.0, a_model=0.0, a_start=0.0, v=10.0, pred=2.5)
+    self.assertGreater(g.short, 1.2)
+    g = self.curve_gate()  # also on top of the base's request
+    self.frames(g, 100, 8.0, a_model=-0.5, a_start=0.0, pred=2.5)
+    self.assertEqual((g.trigger, g.base_on), ('deep', True))
+    self.assertGreater(g.short, 1.2)
+
+  def test_the_curve_offset_reset_and_log(self):
+    g = self.curve_gate()
+    with mock.patch.object(G.cloudlog, 'info') as log:
+      self.frames(g, 20, 0.0, pred=2.5)
+      g.reset()
+    self.assertEqual([(c.args[0]['trigger'], c.args[0]['curve_offset']) for c in log.call_args_list], [('curve offset', -0.175), ('', None)])
+    self.assertEqual((g._offset, g._curve.offset), (0.0, 0.0))
 
 
 if __name__ == "__main__":

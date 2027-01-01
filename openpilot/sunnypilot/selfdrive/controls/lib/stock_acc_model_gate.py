@@ -74,6 +74,15 @@ reset. The planner adds it to the glide's, at most SHORT_MAX together, for the a
 The predicted lateral acceleration has no part: curve and curve drop are off, and the planner
 hands over the model's own request without the curve offset.
 
+The small curve slowdown of the plan drop mode (live tune key "plan_drop_curve", off by default, no effect without plan_drop; user decision of 12-31 after the
+first drive): PlanDropCurve, comma's curve offset (CurveSpeed) at a lower limit, in proportion to the predicted lateral acceleration (an on/off offset switches
+many times in a bend that is right at the limit) and only above the speed floor. It is a part of the new layer alone, the base does not know it. An offset
+below CURVE_ON, held for OPEN_S, opens the layer with the trigger 'curve offset'. The curve keeps it (any open gate, above the speed floor) while the
+prediction is at least PLAN_DROP_CURVE_LAT_KEEP or the offset is below CURVE_KEEP, plus HOLD_S: the offset slows the car to a prediction of about
+PLAN_DROP_CURVE_LAT, and the car must not speed up again before the bend is over. The offset is out within the hold, so a release never begins with it. The
+least times, the fade and the release are those of the plan drop. In every open state the layer aims at the model's request plus the offset
+(also while the base is open: the offset was a part of the model's request before this mode), and it is still never above the base's request.
+
 Known behaviour: GO_A (+0.1 m/s^2, the gate lets go of a stop) is above the tuned law's own restart request (RESTART_A 0.05). While the gate is
 open at standstill the request is therefore 0.05 to 0.1, so a gentle creep that the model asks for is possible.
 
@@ -127,6 +136,12 @@ PLAN_DROP_RATE_MAX = 1.0   # m/s^3
 PLAN_DROP_RELEASE_MAX_S = 3.0  # s, the hand-over back ends after this time at the latest
 PLAN_DROP_SHORT_S = 5.0    # s, `short` (how much slower the car is because of this mode) is forgotten when the gate has been closed for this long ...
 PLAN_DROP_SHORT_V = 1.0    # m/s, ... and below this speed
+PLAN_DROP_CURVE_LAT = 2.0  # m/s^2, plan_drop_curve: the curve offset begins at this predicted lateral acceleration (pred_lat_accel()) ...
+PLAN_DROP_CURVE_LAT_FULL = 2.4  # ... and has its full size from this on
+PLAN_DROP_CURVE_LAT_KEEP = 1.8  # m/s^2, the curve keeps the gate open from this on
+PLAN_DROP_CURVE_A = 0.5    # m/s^2, the full size of the offset (CurveSpeed's MAX_ACCEL_OFFSET) ...
+PLAN_DROP_CURVE_J = 0.5    # m/s^3, ... and its rate, both ways (MAX_OFFSET_JERK): one second in, one second out
+SOFT_TRIGGERS = ('plan drop', 'curve offset')  # the triggers of the plan drop mode's own layer
 
 
 def pred_lat_accel(model, roll: float) -> float:
@@ -140,8 +155,28 @@ def pred_lat_accel(model, roll: float) -> float:
   return float(best)
 
 
+class PlanDropCurve:
+  """the small curve slowdown of the plan drop mode: an offset (0 to -PLAN_DROP_CURVE_A) on the model's request. update() once per frame"""
+  def __init__(self, dt: float = DT):
+    self.dt = dt
+    self.reset()
+
+  def reset(self) -> None:
+    self.offset = 0.0
+    self.target = 0.0
+
+  def update(self, above: bool, pred_lat: float) -> float:
+    """above: the car is faster than the speed floor of the plan drop"""
+    self.target = 0.0
+    if above and pred_lat > PLAN_DROP_CURVE_LAT:  # (nan: no curve)
+      self.target = -PLAN_DROP_CURVE_A * min((pred_lat - PLAN_DROP_CURVE_LAT) / (PLAN_DROP_CURVE_LAT_FULL - PLAN_DROP_CURVE_LAT), 1.0)
+    step = PLAN_DROP_CURVE_J * self.dt
+    self.offset = min(max(self.target, self.offset - step), self.offset + step)
+    return self.offset
+
+
 class StockAccModelGate:
-  def __init__(self, dt: float = DT, curve_drop: bool = True, copy_go: bool = False, plan_drop: bool = False):
+  def __init__(self, dt: float = DT, curve_drop: bool = True, copy_go: bool = False, plan_drop: bool = False, plan_drop_curve: bool = False):
     self.open_n = max(1, round(OPEN_S / dt))
     self.curve_drop = curve_drop
     self.copy_go = copy_go
@@ -149,6 +184,7 @@ class StockAccModelGate:
     self.hold_n = round(HOLD_S / dt)
     self.stop_hold_n = round(STOP_HOLD_S / dt)
     self.plan_drop = plan_drop
+    self._curve = PlanDropCurve(dt) if plan_drop and plan_drop_curve else None
     self._quiet = False  # the base of the plan drop mode does not log its edges
     self._base: StockAccModelGate | None = None
     if plan_drop:  # the gate without the new trigger and without curves (see the module text)
@@ -184,6 +220,9 @@ class StockAccModelGate:
     self._lead = False
     self._no_lead = 0
     # plan_drop only
+    self._offset = 0.0       # m/s^2: the curve offset of this frame (0 without plan_drop_curve)
+    if self._curve is not None:
+      self._curve.reset()
     self._clear_short()
     self._v = 0.0            # the car's speed in the last update()
     self._lock = 0           # frames left in which the plan drop does not count
@@ -351,9 +390,9 @@ class StockAccModelGate:
 
   # ---- the plan drop mode (see the module text): this object is the new layer, self._base the gate without it
   def _open_plan_drop(self, by_drop: bool, keeps: bool = False) -> None:
-    """the state of the new layer at an opening (and at a reset). by_drop: opened by the plan drop, not by the base"""
+    """the state of the new layer at an opening (and at a reset). by_drop: opened by the layer's own triggers, not by the base"""
     self._by_drop = by_drop
-    self._since_drop = 0 if keeps else self.hold_n + 1  # frames since the plan drop's keep condition was met
+    self._since_drop = 0 if keeps else self.hold_n + 1  # frames since the layer's keep condition was met
     self._drop_count = 0
     self._req = math.inf     # the last request of onset() (inf = none yet)
     self._fading = True      # it has not met the model's request yet
@@ -386,20 +425,25 @@ class StockAccModelGate:
     base_was = self._base.on
     base_on = self._base.update(v_ego, plan_v, should_stop, 0.0, a_model, a_ego)
     above = v > PLAN_DROP_ABS / OPEN_FRAC
-    keeps = above and drop > PLAN_DROP_KEEP * PLAN_DROP_ABS
+    bend = False
+    if self._curve is not None:
+      self._offset = curve_offset = self._curve.update(above, pred_lat)  # (the planner's own curve offset has no part in this mode)
+      bend = pred_lat >= PLAN_DROP_CURVE_LAT_KEEP or self._offset < CURVE_KEEP
+    keeps = above and (drop > PLAN_DROP_KEEP * PLAN_DROP_ABS or bend)
     self._lock = max(self._lock - 1, 0)
     if not self.on:
-      self._drop_count = self._drop_count + 1 if above and drop > PLAN_DROP_ABS and not self._lock else 0
+      by_plan = drop > PLAN_DROP_ABS
+      self._drop_count = self._drop_count + 1 if above and (by_plan or self._offset < CURVE_ON) and not self._lock else 0
       if base_on or self._drop_count >= self.open_n:
         self.on = True
-        self.trigger = self._base.trigger if base_on else 'plan drop'
+        self.trigger = self._base.trigger if base_on else 'plan drop' if by_plan else 'curve offset'
         self._on_frames = 0
         self._open_plan_drop(not base_on, keeps)
         self._edge(v, low, curve_offset, pred_lat)
       return self.on
 
     self._on_frames += 1
-    if keeps or (self.trigger == 'plan drop' and drop > max(KEEP_ABS, KEEP_FRAC * v)):
+    if keeps or (self.trigger in SOFT_TRIGGERS and drop > max(KEEP_ABS, KEEP_FRAC * v)):
       self._since_drop = 0
     else:
       self._since_drop += 1
@@ -417,7 +461,7 @@ class StockAccModelGate:
         self._close_plan_drop(v, low, curve_offset, pred_lat)
     elif self._since_drop > self.hold_n and not (self._by_drop and self._on_frames < self.min_on_n):
       self._lock = self.min_off_n
-      if self.trigger == 'plan drop':
+      if self.trigger in SOFT_TRIGGERS:
         self._release = 1
         self._released = False
         cloudlog.info({"event": "stock-like cruise model gate release", "v_ego": round(v, 2),
@@ -444,13 +488,15 @@ class StockAccModelGate:
       self._released = self._req >= a_start
       self._count_short(a_start, base_req, self._req)
       return self._req
+    a_model += self._offset  # what the layer aims at (the base has had the model's own request)
     if not math.isfinite(self._req):  # the first frame
       req = base_req
-      if self.trigger == 'plan drop':
+      if self.trigger in SOFT_TRIGGERS:
         req = max(a_model, min(a_start, ONSET_START_MAX, self._a_sent if math.isfinite(self._a_sent) else math.inf))
-        self._rate = self._fade_rate(req - a_model)
+        # (an offset that has just begun: the rate for its target, so that the whole hand-over takes about PLAN_DROP_FADE_S)
+        self._rate = self._fade_rate(req - a_model + (max(self._offset - self._curve.target, 0.0) if self._curve is not None else 0.0))
     elif self._fading:
-      req = max(a_model, self._req - (self._rate if self.trigger == 'plan drop' else self._onset_rate(a_model)) * self.dt)
+      req = max(a_model, self._req - (self._rate if self.trigger in SOFT_TRIGGERS else self._onset_rate(a_model)) * self.dt)
     else:
       req = a_model
     self._req = min(req, base_req)

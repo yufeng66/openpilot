@@ -65,11 +65,12 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     self.glide: StockAccGlide | None = None
     if self.stock_like_acc_model:
       switches = self._tune_switches()
-      self.model_gate = StockAccModelGate(dt, curve_drop=switches.curve_drop, copy_go=switches.copy_go, plan_drop=switches.plan_drop)
+      self.model_gate = StockAccModelGate(dt, curve_drop=switches.curve_drop, copy_go=switches.copy_go, plan_drop=switches.plan_drop,
+                                          plan_drop_curve=switches.plan_drop_curve)
       if switches.copy_go:
         cloudlog.warning("stock-like cruise: copy_go on")
       if switches.plan_drop:
-        cloudlog.warning("stock-like cruise: plan_drop on")
+        cloudlog.warning("stock-like cruise: plan_drop on, plan_drop_curve %s", switches.plan_drop_curve)
       if switches.urgent:
         self.urgent_rule = StockAccUrgency()
         if switches.urgent_release:  # the hold and the slow rise after urgent braking
@@ -239,7 +240,7 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
       pred_lat = pred_lat_accel(sm['modelV2'], sm['vehicleParameters'].roll)
       if self.model_gate.copy_go:
         self._watch_car_go(sm)
-      if self.model_gate.plan_drop:  # the model's own request, without the curve offset
+      if self.model_gate.plan_drop:  # the model's own request, without the curve offset (plan_drop_curve: the gate has its own)
         self._watch_sent(sm)
         output_a_target_e2e = sm['modelV2'].action.desiredAcceleration
       model_gate_on = not reset_state and self.model_gate.update(v_ego, sm['modelV2'].velocity.x, output_should_stop_e2e, curve_offset,
