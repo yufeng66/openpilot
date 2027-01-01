@@ -100,7 +100,7 @@ class TestForkFirstSetup(OpenpilotTestCase):
     assert params.get(MARKER) == DONE
     assert all(params.get(k) is None for k in UNTOUCHED)
     assert params.get(SELECTOR) == 3
-    assert (params.get("FrictionReduction"), params.get("RoundGauges"), params.get("RadarTracks")) == (0, False, 0)
+    assert (params.get("FrictionReduction"), params.get("RoundGauges"), params.get("RadarTracks")) == (0, False, 2)
 
   def test_from_sunnypilot(self):
     params = Params()
@@ -164,6 +164,24 @@ class TestForkFirstSetup(OpenpilotTestCase):
     params.put("CarPlatformBundle", {"platform": PLATFORM}, block=True)
     manager_start(params)
     assert steering(params) == [True] * 4
+
+  def test_radar_tracks(self):
+    """a stored 0 is the default; a stored 1 or 2 is the user's choice. Steering and selector do not depend on it"""
+    for value, expected in ((None, 2), (0, 2), (1, 1), (2, 2)):
+      params = Params()
+      params.clear_all()
+      manager_start(params)
+      params.remove("RadarTracks")
+      if value is not None:
+        params.put("RadarTracks", value, block=True)
+      store_car(params, PLATFORM)
+      manager_start(params)
+      assert params.get("RadarTracks") == expected
+      assert (("RadarTracks", 2) in decide(WAIT, {"RadarTracks": value}, PLATFORM).writes) == (not value)
+      assert (steering(params), params.get(SELECTOR)) == ([True] * 4, 3)
+      params.put("RadarTracks", 0, block=True)  # set back by the user: stays
+      manager_start(params)
+      assert params.get("RadarTracks") == 0
 
   def test_chosen_steering_stays(self):
     for waited in (False, True):

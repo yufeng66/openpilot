@@ -2,8 +2,8 @@
 fork (pal23sp): the one-time first setup for a user who is new to this fork and drives a Palisade or Telluride with HDA II.
 
 It switches on the settings that the fork is made for. Steering: Self-Tune, Enforce Torque Lateral Control, and the learner by speed with its
-matrix-based method. Cruise: the cruise controller Stock+Model, which drives only with openpilot longitudinal control and full radar tracks: the
-user turns these on. It runs at the manager start, before the manager stores the defaults and before any other process, never during a drive.
+matrix-based method. Cruise: full radar tracks and the cruise controller Stock+Model, which drives only with openpilot longitudinal control: the
+user turns this on. It runs at the manager start, before the manager stores the defaults and before any other process, never during a drive.
 In every doubtful case it sets nothing.
 
 The param ForkFirstSetup is the marker:
@@ -34,7 +34,8 @@ NO_DEFAULT = ("LiveTorqueParamsToggle", "EnforceTorqueControl")  # stored, also 
 # On = the user chose another way to steer (the UI clears Enforce with neural network control; own torque values come back to life with Enforce)
 OTHER_STEERING = ("NeuralNetworkLateralControl", "CustomTorqueParams")
 # Separate from the steering. Stored and not 0 = the user chose it (0 is also the default that the manager of this version has stored)
-CRUISE = (("HyundaiStockLikeAcc", 3),)
+# Each of the two on its own. Full radar also changes when openpilot presses RES for the car's own cruise at a standstill
+CRUISE = (("RadarTracks", 2), ("HyundaiStockLikeAcc", 3))
 
 READ_KEYS = (*FORK_ONLY_KEYS, *NO_DEFAULT, *OTHER_STEERING, "GitRemote")
 
