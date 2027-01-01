@@ -3,7 +3,8 @@ Fork Features: the settings this fork adds on top of stock sunnypilot, in one pa
 """
 from openpilot.selfdrive.ui.mici.widgets.button import BigMultiToggle, BigParamControl, BigMultiParamToggle, GreyBigButton
 from openpilot.selfdrive.ui.sunnypilot.layouts.settings.fork_features import (STOCK_LIKE_ACC_MODES, chill_mode_blocker, stock_like_acc_available,
-                                                                              stock_like_acc_blocker, stock_like_acc_button)
+                                                                              stock_like_acc_blocker, stock_like_acc_button,
+                                                                              stock_model_switch_blocker)
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.widgets.scroller import NavScroller
 
@@ -20,6 +21,16 @@ STOCK_LIKE_ACC_WARNING = (
   "at highway speed it may not brake for a standing car. stay ready to brake.",
   "at highway speed it may not stop in time for a standing car. stay ready to brake.",
 )
+
+# The card beside each of the two switches of Stock+Model: why it is locked, or else the warning while it is on
+STOCK_MODEL_SWITCH_BLOCKED = {
+  "onroad": "unavailable while the car is onroad.",
+  "controller": "needs the cruise controller stock+model.",
+  "longitudinal": "turn on alpha longitudinal in developer first.",
+  "radar": "set radar tracks to full radar first.",
+}
+COPY_GO_WARNING = "your car starts by itself when the car ahead leaves, also at a red light. be ready to brake."
+CURVE_SLOWDOWN_WARNING = "it does not make a tight curve safe. slow down yourself."
 
 # The card beside Chill Mode: why it is locked, or else the warning while it is on
 CHILL_MODE_BLOCKED = {
@@ -47,6 +58,25 @@ class ForkFeaturesLayoutMici(NavScroller):
                                                       "Both stock modes need alpha longitudinal and radar tracks set to full radar.\n" +
                                                       "A change applies at the next drive.")
     self._stock_like_acc_note = GreyBigButton("", "")
+
+    self._copy_go = BigParamControl("start with the car ahead", "HyundaiStockAccCopyGo",
+                                    description="Stock+model only. When the car ahead moves off, your car starts by itself, as the car's own " +
+                                                "cruise does.\n" +
+                                                "The driving model cannot refuse this start: be ready to brake when the car ahead leaves at a " +
+                                                "light that turns red, when it turns off, or when someone could cross.\n" +
+                                                "Off: the driving model decides the start, which can take many seconds in slow traffic.\n" +
+                                                "Takes effect at the next drive.")
+    self._curve_slowdown = BigParamControl("slow down for curves", "HyundaiStockAccCurveSlowdown",
+                                           description="Stock+model only. A small, gradual slowdown (at most 0.5 m/s^2) before and into a curve " +
+                                                       "that the car would take with more than 1.8 m/s^2 of sideways acceleration.\n" +
+                                                       "It lets go while the car finishes the curve.\n" +
+                                                       "It does not make a tight curve safe: slow down yourself.\n" +
+                                                       "Off: the car slows for a curve only when the driving model plans to drop the speed by " +
+                                                       "more than 5 mph.\n" +
+                                                       "Takes effect at the next drive.")
+    self._copy_go_note, self._curve_slowdown_note = GreyBigButton("", ""), GreyBigButton("", "")
+    for switch in (self._copy_go, self._curve_slowdown):
+      switch.set_enabled(lambda: stock_model_switch_blocker() is None)  # read at the drive start
 
     self._chill_mode = BigParamControl("chill mode", "ChillMode",
                                        description="sunnypilot only follows the car ahead and holds the set speed, as before openpilot 1.0.\n" +
@@ -86,6 +116,10 @@ class ForkFeaturesLayoutMici(NavScroller):
     self._scroller.add_widgets([
       self._stock_like_acc,
       self._stock_like_acc_note,
+      self._copy_go,
+      self._copy_go_note,
+      self._curve_slowdown,
+      self._curve_slowdown_note,
       self._chill_mode,
       self._chill_mode_note,
       self._stock_button_timing,
@@ -117,6 +151,18 @@ class ForkFeaturesLayoutMici(NavScroller):
       self._stock_like_acc_note.set_value(note)
     self._stock_like_acc_note.set_visible(available and bool(note))
 
+    switch_blocker = stock_model_switch_blocker()
+    for switch, switch_note, warning in ((self._copy_go, self._copy_go_note, COPY_GO_WARNING),
+                                         (self._curve_slowdown, self._curve_slowdown_note, CURVE_SLOWDOWN_WARNING)):
+      if switch_blocker is None:
+        note = warning if ui_state.params.get_bool(switch.param) else ""
+      else:
+        note = f"{switch.text}: {STOCK_MODEL_SWITCH_BLOCKED[switch_blocker]}"
+      if switch_note.value != note:
+        switch_note.set_value(note)
+      switch.set_visible(available)
+      switch_note.set_visible(available and bool(note))
+
     chill_blocker = chill_mode_blocker()
     if chill_blocker is None:
       chill_note = CHILL_MODE_WARNING if ui_state.params.get_bool("ChillMode") else ""
@@ -133,6 +179,8 @@ class ForkFeaturesLayoutMici(NavScroller):
   def _update_toggles(self):
     ui_state.update_params()
     # Refresh toggles from params to mirror external changes
+    self._copy_go.refresh()
+    self._curve_slowdown.refresh()
     self._chill_mode.refresh()
     self._stock_button_timing.refresh()
     self._stock_cruise_buttons.refresh()

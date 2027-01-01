@@ -62,6 +62,15 @@ def chill_mode_blocker() -> str | None:
   return None
 
 
+def stock_model_switch_blocker() -> str | None:
+  """The first condition that locks the two switches of Stock+Model: "onroad", "controller" (the selector does not read Stock+Model), or else what locks
+  the selector itself ("longitudinal", "radar": Stock+Model cannot run). None: they can be changed."""
+  blocker = stock_like_acc_blocker()
+  if blocker != "onroad" and STOCK_LIKE_ACC_MODES[stock_like_acc_button(ui_state.params)] != 3:
+    return "controller"
+  return blocker
+
+
 class SectionHeader(Widget):
   def __init__(self, title: Callable[[], str]):
     super().__init__()
@@ -116,6 +125,18 @@ class ForkFeaturesLayout(Widget):
       button_width=320,
       callback=self._set_stock_like_acc,
       selected_index=self._stock_like_acc_mode(),
+    )
+
+    # Cruise: two switches of Stock+Model (read at the drive start)
+    self._copy_go_toggle = toggle_item_sp(
+      param="HyundaiStockAccCopyGo",
+      title=lambda: tr("Start With the Car Ahead"),
+      description="",
+    )
+    self._curve_slowdown_toggle = toggle_item_sp(
+      param="HyundaiStockAccCurveSlowdown",
+      title=lambda: tr("Slow Down for Curves"),
+      description="",
     )
 
     # Cruise: the planner without the driving model's own speed plan (all cars with openpilot long; read by plannerd at the drive start)
@@ -217,6 +238,8 @@ class ForkFeaturesLayout(Widget):
     return [
       SectionHeader(lambda: tr("Cruise")),
       self._stock_like_acc_setting,
+      self._copy_go_toggle,
+      self._curve_slowdown_toggle,
       self._chill_mode_toggle,
       self._stock_button_timing_toggle,
       self._stock_cruise_buttons_toggle,
@@ -273,6 +296,34 @@ class ForkFeaturesLayout(Widget):
     self._stock_like_acc_setting.show_description(True)
     self._stock_like_acc_setting.set_visible(stock_like_acc_available())
 
+  def _update_stock_model_switches(self):
+    copy_go_desc = tr("Stock+Model only. When the car ahead moves off, your car starts by itself, as the car's own cruise does. The driving " +
+                      "model cannot refuse this start: be ready to brake when the car ahead leaves at a light that turns red, when it turns " +
+                      "off, or when someone could cross. Off: the driving model decides the start, which can take many seconds in slow " +
+                      "traffic. Takes effect at the next drive.")
+    # "m/s^2": the fonts of the device screens are loaded without the character for a raised 2
+    curve_desc = tr("Stock+Model only. A small, gradual slowdown (at most 0.5 m/s^2) before and into a curve that the car would take with more " +
+                    "than 1.8 m/s^2 of sideways acceleration. It lets go while the car finishes the curve. It does not make a tight curve " +
+                    "safe: slow down yourself. Off: the car slows for a curve only when the driving model plans to drop the speed by more " +
+                    "than 5 mph. Takes effect at the next drive.")
+    hint = ""
+    blocker = stock_model_switch_blocker()
+    if blocker == "onroad":
+      hint = tr("This feature is unavailable while the car is onroad.") + " "
+    elif blocker == "controller":
+      hint = tr("Needs the cruise controller Stock+Model.") + " "
+    elif blocker == "longitudinal":
+      hint = tr("This feature is unavailable because sunnypilot Longitudinal Control (Alpha) is not enabled.") + " "
+    elif blocker == "radar":
+      hint = tr("This feature is unavailable because Radar Tracks is not set to full radar.") + " "
+    for toggle, param, desc in ((self._copy_go_toggle, "HyundaiStockAccCopyGo", copy_go_desc),
+                                (self._curve_slowdown_toggle, "HyundaiStockAccCurveSlowdown", curve_desc)):
+      toggle.action_item.set_enabled(blocker is None)
+      toggle.action_item.set_state(self._params.get_bool(param))  # follows the param (sunnylink can change it)
+      toggle.set_description(hint + desc)
+      toggle.show_description(True)
+      toggle.set_visible(stock_like_acc_available())
+
   def _update_chill_mode(self):
     chill_desc = tr("sunnypilot only follows the car ahead and holds the set speed, as before openpilot 1.0. It does not stop for red lights " +
                     "or stop signs. At a standstill it starts by itself when the car ahead leaves or is no longer detected, also at a red " +
@@ -294,6 +345,7 @@ class ForkFeaturesLayout(Widget):
   def _update_state(self):
     super()._update_state()
     self._update_stock_like_acc()
+    self._update_stock_model_switches()
     self._update_chill_mode()
     self._stock_cruise_buttons_toggle.action_item.set_enabled(ui_state.is_offroad())  # read at the drive start
     self._send_fca_idle_toggle.action_item.set_enabled(ui_state.is_offroad())  # read at the drive start

@@ -1203,6 +1203,92 @@
               ]
             },
             {
+              "key": "HyundaiStockAccCopyGo",
+              "widget": "toggle",
+              "title": "Start With the Car Ahead",
+              "description": "Stock+Model only. When the car ahead moves off, your car starts by itself, as the car's own cruise does. The driving model cannot refuse this start: be ready to brake when the car ahead leaves at a light that turns red, when it turns off, or when someone could cross. Off: the driving model decides the start, which can take many seconds in slow traffic. Takes effect at the next drive.",
+              "visibility": [
+                {
+                  "type": "capability",
+                  "field": "brand",
+                  "equals": "hyundai"
+                },
+                {
+                  "type": "capability",
+                  "field": "hyundai_alpha_long_available",
+                  "equals": true
+                },
+                {
+                  "type": "capability",
+                  "field": "hyundai_can_canfd_blended",
+                  "equals": true
+                }
+              ],
+              "enablement": [
+                {
+                  "type": "offroad_only"
+                },
+                {
+                  "type": "capability",
+                  "field": "has_longitudinal_control",
+                  "equals": true
+                },
+                {
+                  "type": "param",
+                  "key": "RadarTracks",
+                  "equals": 2
+                },
+                {
+                  "type": "param",
+                  "key": "HyundaiStockLikeAcc",
+                  "equals": 3
+                }
+              ]
+            },
+            {
+              "key": "HyundaiStockAccCurveSlowdown",
+              "widget": "toggle",
+              "title": "Slow Down for Curves",
+              "description": "Stock+Model only. A small, gradual slowdown (at most 0.5 m/s\u00b2) before and into a curve that the car would take with more than 1.8 m/s\u00b2 of sideways acceleration. It lets go while the car finishes the curve. It does not make a tight curve safe: slow down yourself. Off: the car slows for a curve only when the driving model plans to drop the speed by more than 5 mph. Takes effect at the next drive.",
+              "visibility": [
+                {
+                  "type": "capability",
+                  "field": "brand",
+                  "equals": "hyundai"
+                },
+                {
+                  "type": "capability",
+                  "field": "hyundai_alpha_long_available",
+                  "equals": true
+                },
+                {
+                  "type": "capability",
+                  "field": "hyundai_can_canfd_blended",
+                  "equals": true
+                }
+              ],
+              "enablement": [
+                {
+                  "type": "offroad_only"
+                },
+                {
+                  "type": "capability",
+                  "field": "has_longitudinal_control",
+                  "equals": true
+                },
+                {
+                  "type": "param",
+                  "key": "RadarTracks",
+                  "equals": 2
+                },
+                {
+                  "type": "param",
+                  "key": "HyundaiStockLikeAcc",
+                  "equals": 3
+                }
+              ]
+            },
+            {
               "key": "ChillMode",
               "widget": "toggle",
               "title": "Chill Mode",

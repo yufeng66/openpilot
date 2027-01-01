@@ -250,7 +250,8 @@ class TestForkFeatureItems(OpenpilotTestCase):
   """The other settings of the on-device Fork Features panel, with the gates of that panel."""
 
   @parameterized.expand([
-    ("cruise", "fork_features_cruise", ["HyundaiStockLikeAcc", "ChillMode", "RadarTracks", "StockCruiseButtonTiming", "StockCruiseButtons"]),
+    ("cruise", "fork_features_cruise", ["HyundaiStockLikeAcc", "HyundaiStockAccCopyGo", "HyundaiStockAccCurveSlowdown", "ChillMode", "RadarTracks",
+                                        "StockCruiseButtonTiming", "StockCruiseButtons"]),
     ("visuals", "fork_features_visuals", ["DrawRadarTracks", "RoundGauges"]),
   ], names=["panel_id", "section_id", "keys"])
   def test_items_in_section(self, schema, panel_id, section_id, keys):
@@ -279,6 +280,15 @@ class TestForkFeatureItems(OpenpilotTestCase):
       {"type": "capability", "field": "hyundai_alpha_long_available", "equals": True},
       {"type": "capability", "field": "hyundai_can_canfd_blended", "equals": True},
     ]
+
+  @parameterized.expand(["HyundaiStockAccCopyGo", "HyundaiStockAccCurveSlowdown"], names=["key"])
+  def test_stock_model_switch_gates(self, schema, key):
+    """The switches of Stock+Model: shown and locked as the selector, and locked unless the selector reads Stock+Model."""
+    item, selector = _find_item(schema, key), _find_item(schema, "HyundaiStockLikeAcc")
+    assert item is not None and selector is not None, f"{key} or HyundaiStockLikeAcc not found"
+    assert item["widget"] == "toggle"
+    assert item["enablement"] == selector["enablement"] + [{"type": "param", "key": "HyundaiStockLikeAcc", "equals": 3}]
+    assert item["visibility"] == selector["visibility"]
 
   def test_chill_mode_gates(self, schema):
     """Read at the drive start, with openpilot longitudinal; locked while the selector reads Stock Copy or Stock+Model."""
