@@ -77,11 +77,7 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
         if switches.urgent_release:  # the hold and the slow rise after urgent braking
           self.urgent_release = StockAccUrgentRelease(dt)
       if switches.stop_target or switches.early_brake:  # one module for the stop-point target and the gentle early braking
-        self.stop_rule = StockAccStopTarget(dt, stop_target=switches.stop_target, early_brake=switches.early_brake, steady_stop=switches.steady_stop,
-                                            unit_profile=switches.unit_profile, unit_early=switches.unit_early)
-        if switches.unit_profile or switches.unit_early:  # (off by default: one line that says what the tune switched on)
-          cloudlog.warning("stock-like cruise: unit_profile %s, unit_early %s%s", switches.unit_profile, switches.unit_early,
-                           "" if switches.unit_profile else " (no effect without unit_profile)")
+        self.stop_rule = StockAccStopTarget(dt, stop_target=switches.stop_target, early_brake=switches.early_brake, steady_stop=switches.steady_stop)
       if switches.curve_speed:  # the curve speed rule, a last resort
         self.curve_rule = StockAccCurveSpeed(dt, steer=self._curve_speed_steer(CP_SP))
       if switches.glide:  # the glide before a planned slowdown

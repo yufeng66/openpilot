@@ -880,9 +880,9 @@ class TestPlannerModes(unittest.TestCase):
 
 
 class TestTuneSwitches(unittest.TestCase):
-  """the live tune in the planner: ten switches, and nothing else of it changes the planner"""
+  """the live tune in the planner: its switches, and nothing else of it changes the planner"""
   DEFAULTS = {'urgent': True, 'urgent_release': True, 'stop_target': True, 'early_brake': True, 'steady_stop': True, 'curve_drop': True,
-              'curve_speed': True, 'glide': True, 'unit_profile': False, 'unit_early': False}
+              'curve_speed': True, 'glide': True}
 
   @staticmethod
   def parts(tune, **patch):
@@ -893,8 +893,7 @@ class TestTuneSwitches(unittest.TestCase):
       p = planner(3)
     return {'urgent': p.urgent_rule is not None, 'urgent_release': p.urgent_release is not None, 'stop_target': p.stop_rule.stop_target,
             'early_brake': p.stop_rule.early_brake, 'steady_stop': p.stop_rule.steady_stop, 'curve_drop': p.model_gate.curve_drop,
-            'curve_speed': p.curve_rule is not None, 'glide': p.glide is not None, 'unit_profile': p.stop_rule.unit_profile,
-            'unit_early': p.stop_rule.unit_early}
+            'curve_speed': p.curve_rule is not None, 'glide': p.glide is not None}
 
   def test_each_switch_works_alone(self):
     self.assertEqual(self.parts(None), self.DEFAULTS)
@@ -902,13 +901,19 @@ class TestTuneSwitches(unittest.TestCase):
       for value in (False, True):
         want = {**self.DEFAULTS, key: value}
         want['urgent_release'] = want['urgent_release'] and want['urgent']  # (there is nothing to hold without the rule)
-        want['unit_early'] = want['unit_early'] and want['unit_profile']  # (it acts only together with it)
         self.assertEqual(self.parts(json.dumps({key: value})), want, (key, value))
 
   def test_a_tune_that_cannot_be_read_gives_the_defaults(self):
     for tune in ('not json', '[1]', '{"glide": false', '{"glide": NaN}', b'\xff'):
       self.assertEqual(self.parts(tune), self.DEFAULTS, tune)
     self.assertEqual(self.parts(None, side_effect=RuntimeError("no params")), self.DEFAULTS)
+
+  def test_a_stored_tune_with_the_removed_stop_profile_keys(self):
+    # unit_profile and unit_early (removed 2027-01-01): one error line each, the rest of the tune applies
+    with mock.patch.object(P.carlog, 'error') as err:
+      got = self.parts(json.dumps({'unit_profile': True, 'glide': False, 'unit_early': False, 'steady_stop': False}))
+    self.assertEqual(got, {**self.DEFAULTS, 'glide': False, 'steady_stop': False})
+    self.assertEqual([(c.args[0]['key'], c.args[0]['reason']) for c in err.call_args_list], [('unit_profile', 'unknown key'), ('unit_early', 'unknown key')])
 
   def test_a_removed_number_key_is_an_unknown_key(self):
     # the numbers of earlier builds: one error line each, the numbers stay, and the rest of the tune applies

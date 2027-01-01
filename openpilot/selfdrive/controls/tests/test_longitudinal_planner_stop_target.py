@@ -115,27 +115,6 @@ class TestWiring(unittest.TestCase):
     with mock.patch.object(lp, 'Params', side_effect=RuntimeError("no params")):
       self.assertTrue(planner(3).stop_rule.steady_stop)
 
-  def test_the_unit_switches_are_off_until_the_tune_switches_them_on(self):
-    for tune, want in ((None, (False, False)), ('{}', (False, False)), ('{"unit_profile": true}', (True, False)), ('{"unit_early": true}', (False, False)),
-                       ('{"unit_profile": true, "unit_early": true}', (True, True)), ('{"unit_profile": 1}', (False, False)), ('not json', (False, False)),
-                       ('{"unit_stop": true, "unit_389": true, "unit_421_398": true}', (False, False))):
-      with mock.patch.object(lp.cloudlog, 'warning') as line:
-        p = make(3, tune)
-      self.assertEqual((p.stop_rule.unit_profile, p.stop_rule.unit_early), want, tune)
-      self.assertEqual(line.call_count, int(want[0] or tune == '{"unit_early": true}'), tune)
-      if line.called:
-        self.assertEqual('no effect' in line.call_args[0][3], not want[0], tune)
-
-  def test_unit_profile_through_the_planner(self):
-    # a car that follows the request: it stops near the place of today, and the stop is reported below 0.3 m/s as there
-    a, b, c = (Drive(tune=t, a_e2e=-0.2, xs=60.0).run(20.0) for t in (None, '{"unit_profile": true}', '{"unit_early": true}'))
-    self.assertEqual(a.log, c.log)  # unit_early alone: nothing
-    self.assertEqual(b.v, 0.0)
-    self.assertAlmostEqual(b.x, a.x, delta=1.0)
-    va, vb = (next(e[3] for e in d.log if e[2]) for d in (a, b))
-    self.assertLess(va, 0.3)
-    self.assertLess(vb, 0.3)
-
   def test_steady_stop_through_the_planner(self):
     # the same frames through both planners (the car of the planner without it): never lighter, one stop flag, and the crawl gets a firmer request
     off, on = Drive(tune='{"steady_stop": false}', a_e2e=-0.2), make(3)
