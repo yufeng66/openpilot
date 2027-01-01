@@ -1,13 +1,15 @@
 """
 fork (pal23sp): the one-time first setup for a user who is new to this fork and drives a Palisade or Telluride with HDA II.
 
-It switches on the steering settings that the fork is made for: Self-Tune, Enforce Torque Lateral Control, and the learner by speed with its
-matrix-based method. It runs at the manager start, before the manager stores the defaults and before any other process, never during a drive.
+It switches on the settings that the fork is made for. Steering: Self-Tune, Enforce Torque Lateral Control, and the learner by speed with its
+matrix-based method. Cruise: the cruise controller Stock+Model, which drives only with openpilot longitudinal control and full radar tracks: the
+user turns these on. It runs at the manager start, before the manager stores the defaults and before any other process, never during a drive.
 In every doubtful case it sets nothing.
 
 The param ForkFirstSetup is the marker:
   not stored   the first start of a version with this setup
-  "wait"       the device is new to the fork, but its car is not known yet: looked at again at each manager start
+  "wait"       the device is new to the fork, but its stored car is not the Palisade platform (no car yet, or another one): looked at again at
+               each manager start
   "done"       over, for ever (any other value reads as done). Stored by hand, it switches the setup off
 It has the BACKUP flag: a restored backup of a device that was done brings "done" along with its settings, so they are not set again.
 """
@@ -31,6 +33,8 @@ STEERING = ("LiveTorqueParamsToggle", "EnforceTorqueControl", "SpeedDependentTor
 NO_DEFAULT = ("LiveTorqueParamsToggle", "EnforceTorqueControl")  # stored, also as off = the user chose it
 # On = the user chose another way to steer (the UI clears Enforce with neural network control; own torque values come back to life with Enforce)
 OTHER_STEERING = ("NeuralNetworkLateralControl", "CustomTorqueParams")
+# Separate from the steering. Stored and not 0 = the user chose it (0 is also the default that the manager of this version has stored)
+CRUISE = (("HyundaiStockLikeAcc", 3),)
 
 READ_KEYS = (*FORK_ONLY_KEYS, *NO_DEFAULT, *OTHER_STEERING, "GitRemote")
 
@@ -51,15 +55,19 @@ def decide(marker: str | None, stored: dict[str, Any], platform: str | None) -> 
   elif marker != WAIT:
     return Decision((), marker, "already done")
 
-  if platform is None:
-    return Decision((), WAIT, "the car is not known yet")
-  if platform != PLATFORM:
-    return Decision((), DONE, f"nothing to set for {platform}")
+  if platform != PLATFORM:  # the only platform that gets past this line
+    return Decision((), WAIT, f"waits for {PLATFORM}, the stored car is {platform or 'not known'}")
 
+  writes: list[tuple[str, Any]] = []
+  reason = f"new to this fork, {platform}"
   chosen = [k for k in NO_DEFAULT if stored.get(k) is not None] + [k for k in (*STEERING[2:], *OTHER_STEERING) if stored.get(k)]
+  if not chosen:  # the four go together or not at all
+    writes += [(k, True) for k in STEERING]
+  chosen += [k for k, _ in CRUISE if stored.get(k)]
+  writes += [(k, v) for k, v in CRUISE if not stored.get(k)]
   if chosen:
-    return Decision((), DONE, f"steering left as it is, the user chose {', '.join(chosen)}")
-  return Decision(tuple((k, True) for k in STEERING), DONE, f"new to this fork, {platform}")
+    reason += f", the user chose {', '.join(chosen)}"
+  return Decision(tuple(writes), DONE, reason)
 
 
 def _stored_platform(params) -> str | None:

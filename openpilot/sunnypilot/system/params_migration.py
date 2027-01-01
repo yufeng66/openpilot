@@ -178,6 +178,6 @@ def run_migration(_params):
   # fork (pal23sp): the cluster boxes for the cars in the neighbor lanes are on by default now
   _migrate_hyundai_cluster_side_cars(_params)
 
-  # fork (pal23sp): the steering settings for a new user, once. Last: it needs the renamed CarPlatformBundle, and the migration of
+  # fork (pal23sp): the steering and cruise settings for a new user, once. Last: it needs the renamed CarPlatformBundle, and the migration of
   # TorqueControlTune must still see EnforceTorqueControl off
   run_fork_first_setup(_params)

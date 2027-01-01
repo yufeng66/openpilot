@@ -1,6 +1,6 @@
 """
-fork (pal23sp): the one-time first setup of the steering settings (fork_first_setup.py). A device that ran the fork before, another car, or a setting
-that the user chose: nothing is set. What is set must survive the clearing rules of the UI.
+fork (pal23sp): the one-time first setup of the steering settings and the cruise controller (fork_first_setup.py). A device that ran the fork before, another
+car, or a setting that the user chose: nothing is set. What is set must survive the clearing rules of the UI.
 """
 import ast
 from pathlib import Path
@@ -20,6 +20,7 @@ from openpilot.sunnypilot.system.fork_first_setup import DONE, FORK_ONLY_KEYS, M
 from openpilot.sunnypilot.system.params_migration import run_migration
 
 UNTOUCHED = ("LiveTorqueParamsRelaxedToggle", "TorqueControlTune", "AlphaLongitudinalEnabled")
+SELECTOR = "HyundaiStockLikeAcc"
 
 
 def car_params(platform: str):
@@ -63,6 +64,7 @@ class TestForkFirstSetup(OpenpilotTestCase):
   def assert_nothing_set(self, params, marker):
     assert params.get(MARKER) == marker
     assert [bool(v) for v in steering(params)[2:]] == [False, False]
+    assert not params.get(SELECTOR) and not params.get("RadarTracks")
     assert all(params.get(k) is None for k in UNTOUCHED)
 
   def test_ran_the_fork_before(self):
@@ -97,20 +99,57 @@ class TestForkFirstSetup(OpenpilotTestCase):
     assert steering(params) == [True] * 4
     assert params.get(MARKER) == DONE
     assert all(params.get(k) is None for k in UNTOUCHED)
-    assert (params.get("FrictionReduction"), params.get("RoundGauges")) == (0, False)
+    assert params.get(SELECTOR) == 3
+    assert (params.get("FrictionReduction"), params.get("RoundGauges"), params.get("RadarTracks")) == (0, False, 0)
 
   def test_from_sunnypilot(self):
-    for platform, expected in ((PLATFORM, [True] * 4), ("HYUNDAI_PALISADE", [None, None, False, False]), ("TOYOTA_RAV4_TSS2", [None, None, False, False])):
+    params = Params()
+    params.put_bool("NeuralNetworkLateralControl", False, block=True)
+    store_car(params, PLATFORM)
+    manager_start(params)
+    assert steering(params) == [True] * 4
+    assert (params.get(SELECTOR), params.get(MARKER)) == (3, DONE)
+
+  def test_another_car_first(self):
+    """another Hyundai, a Toyota: nothing is set and the setup waits, at the first start of the fork or after a first drive; then the Palisade"""
+    for platform in ("HYUNDAI_PALISADE", "TOYOTA_RAV4_TSS2"):
+      for drove_before in (False, True):
+        params = Params()
+        params.clear_all()
+        if not drove_before:
+          manager_start(params)
+        store_car(params, platform)
+        for _ in range(3):
+          manager_start(params)
+          self.assert_nothing_set(params, WAIT)
+          assert steering(params)[:2] == [None, None]
+        store_car(params, PLATFORM)
+        manager_start(params)
+        assert steering(params) == [True] * 4
+        assert (params.get(SELECTOR), params.get(MARKER)) == (3, DONE)
+
+  def test_acts_on_no_other_platform(self):
+    for platform in (None, *(p for p in interfaces if p != PLATFORM)):
+      for marker in (None, WAIT):
+        assert decide(marker, {}, platform)[:2] == ((), WAIT), platform
+
+  def test_selector(self):
+    """a stored 0 is the default; a stored 1 or 3 is the user's choice. The steering does not depend on it"""
+    for value, expected in ((None, 3), (0, 3), (1, 1), (3, 3)):
       params = Params()
       params.clear_all()
-      params.put_bool("NeuralNetworkLateralControl", False, block=True)
-      store_car(params, platform)
       manager_start(params)
-      assert steering(params) == expected, platform
-      assert params.get(MARKER) == DONE
-      store_car(params, PLATFORM)  # another car: done for ever
+      params.remove(SELECTOR)
+      if value is not None:
+        params.put(SELECTOR, value, block=True)
+      store_car(params, PLATFORM)
       manager_start(params)
-      assert steering(params) == expected, platform
+      assert params.get(SELECTOR) == expected
+      assert ((SELECTOR, 3) in decide(WAIT, {SELECTOR: value}, PLATFORM).writes) == (not value)
+      assert steering(params) == [True] * 4
+      params.put(SELECTOR, 0, block=True)  # set back by the user: stays
+      manager_start(params)
+      assert params.get(SELECTOR) == 0
 
   def test_car_not_recognized_or_another_one_selected(self):
     """sunnypilot does not know this platform, so the device of a new user has stored MOCK: this is no car, wait for the first drive"""
@@ -137,7 +176,9 @@ class TestForkFirstSetup(OpenpilotTestCase):
         params.put_bool(key, value, block=True)
         store_car(params, PLATFORM)
         manager_start(params)
-        self.assert_nothing_set(params, DONE)
+        assert params.get(MARKER) == DONE
+        assert params.get(SELECTOR) == 3  # the cruise group does not depend on the steering
+        assert [bool(v) for v in steering(params)[2:]] == [False, False]
         assert params.get(key) is value
         assert [k for k in STEERING[:2] if params.get(k) is not None] == [k for k in STEERING[:2] if k == key]
 
@@ -149,7 +190,10 @@ class TestForkFirstSetup(OpenpilotTestCase):
       params.put_bool(key, False, block=True)
     params.remove("EnforceTorqueControl")
     manager_start(params)
+    params.put(SELECTOR, 0, block=True)
+    manager_start(params)
     assert steering(params) == [False, None, False, False]
+    assert params.get(SELECTOR) == 0
     for marker in (DONE, "1"):
       params.clear_all()
       params.put(MARKER, marker, block=True)
@@ -190,6 +234,7 @@ class TestForkFirstSetup(OpenpilotTestCase):
         raise OSError
     run_fork_first_setup(Broken())
     assert steering(Params()) == [None] * 4
+    assert Params().get(SELECTOR) is None
 
   def test_survives_the_clearing_rules(self):
     """the UI and the drive start on the real car parameters of the platform; the learner then runs with the matrix-based method"""
@@ -203,6 +248,7 @@ class TestForkFirstSetup(OpenpilotTestCase):
       _cleanup_unsupported_params(CP, CP_SP, params)
       manager_start(params)
     assert steering(params) == [True] * 4
+    assert params.get(SELECTOR) == 3
     learner = TorqueEstimatorExt(CP)
     learner.update_use_params()
     assert learner.use_params and learner.speed_binned and learner.moment_learner
