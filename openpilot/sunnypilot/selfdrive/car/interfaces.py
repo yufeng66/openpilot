@@ -8,6 +8,7 @@ from typing import Any
 
 from opendbc.car import structs
 from opendbc.car.interfaces import CarInterfaceBase
+from opendbc.sunnypilot.car.hyundai.stock_acc import USER_SETTING_PARAMS
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
 from openpilot.sunnypilot.selfdrive.controls.lib.nnlc.helpers import get_nn_model_path
@@ -118,9 +119,9 @@ def initialize_params(params) -> list[dict[str, Any]]:
     "HyundaiSendFcaIdle",  # fork (pal23sp), test: the muted driving unit's idle collision frame 0x38d (blended car under openpilot longitudinal)
     "HyundaiSendCameraMotion",  # fork (pal23sp), test: the motion frame 0x51 also to the front camera (blended car under openpilot longitudinal)
   ])
-  # the live tune belongs to Stock+Model (mode 3) only: Stock Copy (mode 1) never gets it
+  # the live tune and the user settings belong to Stock+Model (mode 3) only: Stock Copy (mode 1) never gets them
   if int(params.get("HyundaiStockLikeAcc", return_default=True) or 0) == 3:
-    keys.append("HyundaiStockAccTune")
+    keys.extend(["HyundaiStockAccTune", *USER_SETTING_PARAMS.values()])
 
   # subaru
   keys.extend([

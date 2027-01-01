@@ -30,7 +30,7 @@ from openpilot.sunnypilot.selfdrive.controls.lib.stock_acc_stop_target import St
 from openpilot.sunnypilot.selfdrive.controls.lib.stock_acc_urgency import StockAccUrgency, StockAccUrgentRelease, lower_request
 from opendbc.sunnypilot.car.interfaces import get_speed_dep_config
 from opendbc.sunnypilot.car.hyundai.stock_acc import TUNE_PARAM_KEY, stock_like_acc_enabled, stock_like_acc_model
-from opendbc.sunnypilot.car.hyundai.stock_acc.params import PlannerSwitches, planner_switches_from_tune
+from opendbc.sunnypilot.car.hyundai.stock_acc.params import PlannerSwitches, planner_switches_from_tune, user_settings
 
 J_CRUISE_VALS = [1.6, 1.2, 0.8, 0.6]
 J_CRUISE_BP = [0., 10.0, 25., 40.]
@@ -57,7 +57,8 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     # The output is the cruise law toward the set speed, plus the driving model's own request (no accel boost) only while the model gate
     # is open, i.e. while the model plans a slowdown (stop, red light, curve, slow traffic). The mpc still runs
     self.stock_like_acc_model = stock_like_acc_model(CP, CP_SP)
-    # the parts of Stock+Model, each with its own switch in the live tune HyundaiStockAccTune (read once, at start); None = switched off, or another mode
+    # the parts of Stock+Model, each with its own switch in the live tune HyundaiStockAccTune, two also with a user
+    # setting (read once, at start); None = switched off, or another mode
     self.model_gate: StockAccModelGate | None = None
     self.urgent_rule: StockAccUrgency | None = None
     self.urgent_release: StockAccUrgentRelease | None = None
@@ -107,11 +108,13 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
 
   @staticmethod
   def _tune_switches() -> PlannerSwitches:
+    tune = None
     try:
-      return planner_switches_from_tune(Params().get(TUNE_PARAM_KEY))
-    except Exception:  # the car must drive: a param that cannot be read gives the defaults
+      tune = Params().get(TUNE_PARAM_KEY)
+    except Exception:  # the car must drive: a param that cannot be read gives the user settings and the defaults
       cloudlog.exception("stock-like cruise: live tune unreadable, defaults")
-      return PlannerSwitches()
+    # the same function as in the car controller decides between the tune, the two user settings and the defaults (opendbc stock_model_params; never raises)
+    return planner_switches_from_tune(tune, user_settings(lambda key: Params().get(key, return_default=True)))
 
   @staticmethod
   def _curve_speed_steer(CP_SP) -> bool:
