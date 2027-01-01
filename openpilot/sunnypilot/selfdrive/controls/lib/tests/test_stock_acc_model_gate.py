@@ -1117,8 +1117,12 @@ class TestPlanDrop(unittest.TestCase):
     self.frames(g, 200, 0.0, pred=2.5)
     while g.on:
       self.frames(g, 1, 0.0, a_start=-0.6)
-    self.assertFalse(any(o[0] for o in self.frames(g, 55, 3.0, pred=2.5)))
-    self.assertTrue(self.frames(g, 12, 0.0, pred=2.5)[-1][0])
+    self.assertFalse(any(o[0] for o in self.frames(g, 30, 0.0, pred=2.5)))
+    self.assertEqual([o[:2] for o in self.frames(g, 10, 3.0, pred=2.5)], [(False, '')] * 4 + [(True, 'plan drop')] * 6)  # (the gate without the curve)
+    self.assertFalse(g.on)  # the layer
+    self.frames(g, 15, 0.0, pred=2.5)
+    self.assertFalse(g.on)
+    self.assertEqual(self.frames(g, 12, 0.0, pred=2.5)[-1][:2], (True, 'curve offset'))
 
   def test_the_base_takes_over_from_the_curve_offset(self):
     for kw, name, n in (({'drop': 8.0}, 'deep', 5), ({'drop': 0.0, 'stop': True}, 'stop', 1)):
@@ -1148,6 +1152,92 @@ class TestPlanDrop(unittest.TestCase):
     self.assertEqual([(c.args[0]['trigger'], c.args[0]['curve_offset'], c.args[0]['pred_ahead'], c.args[0]['pred_lat']) for c in log.call_args_list],
                      [('curve offset', -0.175, 2.5, 2.5), ('', None, None, None)])
     self.assertEqual((g._offset, g._curve.offset), (0.0, 0.0))
+
+  def test_a_plan_drop_after_or_during_a_curve_slowdown(self):
+    # the two cases of the review of 12-31. 1: the plan drops just after the release of a bend has begun; 2: the slow fade of a small offset, then a hard brake
+    for first, then in (({'n': 200, 'drop': 0.5, 'a_model': 0.0, 'pred': 2.4}, {'n': 100, 'drop': 5.0, 'a_model': -1.0, 'sent': 0.2}),
+                        ({'n': 10, 'drop': 0.5, 'a_model': 0.0, 'pred': 2.05, 'sent': 0.15},
+                         {'n': 100, 'drop': 4.0, 'a_model': -2.0, 'pred': 2.05, 'sent': 0.15})):
+      on, off = self.curve_gate(), StockAccModelGate(plan_drop=True)
+      for g in (on, off):
+        self.frames(g, **first)
+      self.assertEqual((on.trigger, off.on), ('curve offset', False))
+      if 'pred' not in then:
+        while not on._release:
+          self.frames(on, 1, 0.5, 0.0)
+          self.frames(off, 1, 0.5, 0.0)
+      a, b = (self.frames(g, **then) for g in (on, off))
+      self.assertTrue(all(x[0] and x[2] <= (y[2] if y[0] else 0.5) + 1e-9 for x, y in zip(a, b, strict=True)))
+      self.assertEqual(a[40][2], b[40][2])  # the model's own request or lower, 2 s later
+
+  def test_never_later_or_weaker_than_with_the_curve_slowdown_off(self):
+    rng = np.random.default_rng(31)
+    lower = alone = short = 0
+    with mock.patch.object(G.cloudlog, 'info'):
+      for k in range(150):
+        kw = {'copy_go': bool(k % 2), 'plan_drop': True}
+        a, b = StockAccModelGate(plan_drop_curve=True, **kw), StockAccModelGate(**kw)
+        v, drop, a_model, a_start, pred, far, stop, bad = float(rng.uniform(0.0, 32.0)), 0.0, 0.0, 0.5, 0.0, 1.0, False, 0.01 * (k % 3 == 0)
+        for _ in range(400):
+          if rng.random() < 0.04:
+            drop = float(rng.choice((0.0, 0.5, 1.4, 2.3, 3.0, 5.0, 0.36 * v, v) if k % 5 < 2 else (0.0, 0.0, 2.4)))
+          if rng.random() < 0.04:
+            a_model = float(rng.uniform(-3.0, 1.0))
+          if rng.random() < 0.04:
+            a_start = float(rng.uniform(-0.5, 2.0))
+          if rng.random() < (0.3 if k % 4 == 0 else 0.02):
+            pred, far = float(rng.choice((0.0, 1.7, 1.9, 2.05, 2.1, 3.0))), float(rng.choice((0.0, 0.7, 1.0, 1.0)))
+          stop = bool(rng.random() < (0.9 if stop else 0.003))
+          v = max(0.0, v + 0.05 * float(rng.uniform(-3.0, 3.0)))
+          if rng.random() < 0.002:
+            a.reset()
+            b.reset()
+          sent = float(rng.uniform(-1.0, 0.3))
+          x = [math.nan if rng.random() < bad else q for q in (v, a_model, a_start, pred, far * pred, sent)]
+          plan = cd_plan(v, math.nan if rng.random() < bad else min(drop, v))
+          car = (bool(v < 0.3), x[5], bool(rng.random() < 0.01), bool(rng.random() < 0.8), 8.0)
+          out = []
+          for g in (a, b):
+            g.watch_car(*car)
+            g.watch_sent(x[5])
+            out.append((g.update(x[0], plan, stop, 0.0, x[1], 0.0, x[3], x[4]), g.onset(x[1], x[2])))
+          (on, req), (on_off, req_off) = out
+          self.assertEqual(a.base_on, b.base_on)
+          self.assertEqual(on, a.on or b.on)
+          if on_off:
+            self.assertTrue(on)
+            self.assertTrue(req <= req_off or math.isnan(req_off), (req, req_off))  # exactly, and no nan where there was none
+          if not a.on and on:
+            self.assertEqual((req, a.trigger), (req_off, b.trigger)) if req == req else None
+            alone += 1
+          lower += on and req < (req_off if on_off else a_start) - 0.05
+          short += a.short > 0.0
+    self.assertGreater(min(lower, short), 5000)
+    self.assertGreater(alone, 80)
+
+  def test_the_gate_without_the_curve_slowdown_in_the_log_and_in_short(self):
+    g = self.curve_gate(copy_go=True)
+    with mock.patch.object(G.cloudlog, 'info') as log:
+      self.frames(g, 200, 0.0, a_model=0.0, pred=2.5)
+      while not g._release:
+        self.frames(g, 1, 0.0, a_model=0.0)
+      self.frames(g, 20, 3.0)
+      self.assertEqual((g.on, g.trigger, g._closed_n), (False, 'plan drop', 0))
+      self.assertGreater(g.short, 0.0)
+      while self.frames(g, 1, 0.0)[0][0]:
+        pass
+      self.assertEqual(g._closed_n, 1)
+      self.frames(g, 20, 3.0, v=15.0)
+      self.assertEqual(g._plain_alone, False)
+      g.reset()
+      self.frames(g, 5, 3.0)
+      g.reset()
+    lines = [c.args[0] for c in log.call_args_list]
+    ev = [(x['event'].removeprefix('stock-like cruise model gate'), x.get('on'), x.get('trigger'), x.get('plain')) for x in lines]
+    drop = ('', True, 'plan drop', None)
+    self.assertEqual(ev, [('', True, 'curve offset', None), (' release', None, None, None), ('', False, '', None),
+                          ('', True, 'plan drop', True), ('', False, '', None), drop, ('', False, '', None), drop, ('', False, '', None)])
+    self.assertEqual((g.on, g._plain_alone, g._plain.on, g._plain._base.on), (False, False, False, False))
 
 
 if __name__ == "__main__":

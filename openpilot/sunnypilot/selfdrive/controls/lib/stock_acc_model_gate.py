@@ -86,6 +86,11 @@ open gate, above the speed floor) while the bend continues or the offset is belo
 never begins with it. The least times, the fade and the release are those of the plan drop. In every open state the layer aims at the model's request plus
 the offset
 (also while the base is open: the offset was a part of the model's request before this mode), and it is still never above the base's request.
+An opening by the curve has its own slow fade, release and lockout, which would hold back or delay a plan drop that comes during or after it. So a second
+complete gate (_plain: the plan drop mode without this slowdown) runs on the same inputs in every frame. The gate is open when the layer or _plain is, and the
+request is the lowest of those that are open: on the same inputs braking is never later or weaker than without plan_drop_curve. (On the road the inputs differ:
+a car that the curve has slowed already may not see a drop of 5 mph any more.) The layer does not know _plain, and its states (on, _release, _lock, ...) stay
+its own. Where only _plain is open, trigger is _plain's, and the log line of that opening has the field "plain".
 
 Known behaviour: GO_A (+0.1 m/s^2, the gate lets go of a stop) is above the tuned law's own restart request (RESTART_A 0.05). While the gate is
 open at standstill the request is therefore 0.05 to 0.1, so a gentle creep that the model asks for is possible.
@@ -205,12 +210,17 @@ class StockAccModelGate:
     self.plan_drop_curve = plan_drop and plan_drop_curve  # (no effect without plan_drop)
     self._curve = PlanDropCurve(dt) if self.plan_drop_curve else None
     self._quiet = False  # the base of the plan drop mode does not log its edges
+    self._mute = False   # ... and _plain logs nothing at all
     self._base: StockAccModelGate | None = None
+    self._plain: StockAccModelGate | None = None
     if plan_drop:  # the gate without the new trigger and without curves (see the module text)
       self._base = StockAccModelGate(dt, curve_drop=False, copy_go=copy_go)
       self._base._quiet = True
       self.min_on_n, self.min_off_n = round(PLAN_DROP_MIN_ON_S / dt), round(PLAN_DROP_MIN_OFF_S / dt)
       self.release_n = round(PLAN_DROP_RELEASE_MAX_S / dt)
+    if self.plan_drop_curve:  # the gate without the curve slowdown (see the module text)
+      self._plain = StockAccModelGate(dt, curve_drop=curve_drop, copy_go=copy_go, plan_drop=True)
+      self._plain._quiet = self._plain._mute = self._plain._base._mute = True
     self.reset()
 
   @property
@@ -220,10 +230,11 @@ class StockAccModelGate:
 
   def reset(self) -> None:
     self._pred_ahead = math.nan  # plan_drop_curve: the prediction of this frame
-    if getattr(self, 'on', False):
-      self.on = False
+    if getattr(self, 'on', False) or getattr(self, '_plain_alone', False):
+      self.on = self._plain_alone = False
       self._edge(math.nan, math.nan, math.nan, math.nan)
-    self.on = False
+    self.on = False          # (with plan_drop_curve: the layer alone. update() returns whether the gate is open)
+    self._plain_alone = False  # plan_drop_curve: only _plain is open
     self.trigger = ''
     self._count = 0
     self._count_any = 0
@@ -250,16 +261,22 @@ class StockAccModelGate:
     self._open_plan_drop(False)
     if self._base is not None:
       self._base.reset()
+    if self._plain is not None:
+      self._plain.reset()
 
   def watch_sent(self, a_sent: float) -> None:
     """plan_drop, every frame before update(): the request that the car controller sent (nan = not known)"""
     self._a_sent = float(a_sent)
+    if self._plain is not None:
+      self._plain.watch_sent(a_sent)
 
   def watch_car(self, stopping: bool, a_sent: float, gas: bool, lead_present: bool, lead_d: float) -> None:
     """copy_go, every frame before update(). stopping: LongControl's state; a_sent: the request that the car controller sent (nan = not known); gas: the
     driver's accelerator; lead_*: the planner's lead"""
     if self._base is not None:
       self._base.watch_car(stopping, a_sent, gas, lead_present, lead_d)
+      if self._plain is not None:
+        self._plain.watch_car(stopping, a_sent, gas, lead_present, lead_d)
       return
     a_sent = round(float(a_sent), 3)  # (carOutput has 32-bit floats: a sent 0.05 reads as 0.0500000007)
     self._held = stopping and (self._held or a_sent <= GO_SENT_A)  # (a request that is still falling when a stop begins is no start)
@@ -270,8 +287,8 @@ class StockAccModelGate:
 
   def _end_go(self, why: str, v: float) -> None:
     if self._go_left:
-      cloudlog.info({"event": "stock-like cruise go latch", "on": False, "why": why, "v_ego": round(v, 2) if math.isfinite(v) else None,
-                     "seconds_on": round((round(GO_LATCH_S / self.dt) - self._go_left) * self.dt, 2)})
+      self._log({"event": "stock-like cruise go latch", "on": False, "why": why, "v_ego": round(v, 2) if math.isfinite(v) else None,
+                 "seconds_on": round((round(GO_LATCH_S / self.dt) - self._go_left) * self.dt, 2)})
     self._go_left = 0
 
   def _go(self, v: float, a_model: float, stop: bool) -> tuple[bool, bool]:
@@ -291,7 +308,7 @@ class StockAccModelGate:
       self._go_left = round(GO_LATCH_S / self.dt)
       self._no_lead = 0
       self._since_keep = self._hold_now = 0  # the gate lets go in this frame, if only a stop keeps it open
-      cloudlog.info({"event": "stock-like cruise go latch", "on": True, "v_ego": round(v, 2), "a_model": round(float(a_model), 2)})
+      self._log({"event": "stock-like cruise go latch", "on": True, "v_ego": round(v, 2), "a_model": round(float(a_model), 2)})
     return self._go_left > 0 and a_model > GO_VETO_A, back
 
   @staticmethod
@@ -308,7 +325,10 @@ class StockAccModelGate:
     """pred_lat: pred_lat_accel(); pred_ahead (only plan_drop_curve): the same from PLAN_DROP_CURVE_FROM_S on"""
     self._pred_ahead = pred_ahead
     if self._base is not None:
-      return self._update_plan_drop(v_ego, plan_v, should_stop, curve_offset, a_model, a_ego, pred_lat)
+      on = self._update_plan_drop(v_ego, plan_v, should_stop, curve_offset, a_model, a_ego, pred_lat)
+      if self._plain is not None:
+        on = self._update_plain(v_ego, plan_v, should_stop, curve_offset, a_model, a_ego, pred_lat)
+      return on
     v = max(float(v_ego), 0.0)
     low = self.plan_min(plan_v)
     drop = v - low if math.isfinite(low) else 0.0  # no plan: no deep trigger
@@ -390,7 +410,14 @@ class StockAccModelGate:
     The stop triggers (shouldStop, stop plan) have no onset: at those speeds the distance to the line matters more than comfort.
     After a curve drop opened the gate early, the other triggers' own onset applies from the frame where they would have opened it (update)."""
     if self._base is not None:
-      return self._onset_plan_drop(a_model, a_start)
+      base_req = self._base.onset(a_model, a_start) if self._base.on else math.inf
+      req = self._onset_plan_drop(a_model, a_start, base_req) if self.on else math.inf
+      if self._plain is not None:
+        plain_req = self._plain.onset(a_model, a_start)  # (every frame, also while it is closed)
+        if self._plain.on:
+          req = min(plain_req, req)  # (in this order a nan of the layer does not count)
+      self._count_short(a_start, base_req, req)
+      return req if self.on or self._plain_alone else a_model
     if not self.on or self._onset_done:
       return a_model
     if self.trigger in ('stop', 'plan stop'):
@@ -430,7 +457,7 @@ class StockAccModelGate:
 
   def _count_short(self, a_start: float, base_req: float, req: float) -> None:
     """once per frame: the planner's request without this mode is min(a_start, base_req), with it min(a_start, req)"""
-    self._closed_n = 0 if self.on else self._closed_n + 1
+    self._closed_n = 0 if self.on or self._plain_alone else self._closed_n + 1
     if self._v < PLAN_DROP_SHORT_V or self._closed_n * self.dt > PLAN_DROP_SHORT_S:
       self._clear_short()
       return
@@ -487,10 +514,10 @@ class StockAccModelGate:
       if self.trigger in SOFT_TRIGGERS:
         self._release = 1
         self._released = False
-        cloudlog.info({"event": "stock-like cruise model gate release", "v_ego": round(v, 2),
-                       "a_from": round(self._req, 2) if math.isfinite(self._req) else None,
-                       "pred_ahead": round(self._pred_ahead, 2) if math.isfinite(self._pred_ahead) else None, "v_ref": self._log_v_ref(v),
-                       "seconds_on": round(self._on_frames * self.dt, 1)})
+        self._log({"event": "stock-like cruise model gate release", "v_ego": round(v, 2),
+                   "a_from": round(self._req, 2) if math.isfinite(self._req) else None,
+                   "pred_ahead": round(self._pred_ahead, 2) if math.isfinite(self._pred_ahead) else None, "v_ref": self._log_v_ref(v),
+                   "seconds_on": round(self._on_frames * self.dt, 1)})
       else:
         self._close_plan_drop(v, low, curve_offset, pred_lat)
     return self.on
@@ -500,18 +527,24 @@ class StockAccModelGate:
     self._drop_count = 0
     self._edge(v, low, curve_offset, pred_lat)
 
-  def _onset_plan_drop(self, a_model: float, a_start: float) -> float:
-    base_req = self._base.onset(a_model, a_start) if self._base.on else math.inf
-    if not self.on:
-      self._count_short(a_start, math.inf, math.inf)
-      return a_model
+  def _update_plain(self, v_ego: float, plan_v, should_stop: bool, curve_offset: float, a_model: float, a_ego: float, pred_lat: float) -> bool:
+    """plan_drop_curve, after the layer's update: the gate without the curve slowdown, on the same inputs. Returns: one of the two is open"""
+    was = self._plain_alone
+    self._plain_alone = self._plain.update(v_ego, plan_v, should_stop, curve_offset, a_model, a_ego, pred_lat) and not self.on
+    if self._plain_alone:  # (the closed layer does not read these two)
+      self.trigger, self._on_frames = self._plain.trigger, self._plain._on_frames
+    if self._plain_alone != was and not self.on:  # (the layer logs its own openings)
+      self._edge(max(float(v_ego), 0.0), self.plan_min(plan_v), self._offset, pred_lat)
+    return self.on or self._plain_alone
+
+  def _onset_plan_drop(self, a_model: float, a_start: float, base_req: float) -> float:
+    """the request of the open layer"""
     if self._release:  # the hand-over back: the ramp, not the model's request
       if self._release == 1:
         self._req = min(self._req, a_start)
         self._rate = self._fade_rate(a_start - self._req)
       self._req = min(self._req + self._rate * self.dt, a_start)
       self._released = self._req >= a_start
-      self._count_short(a_start, base_req, self._req)
       return self._req
     a_model += self._offset  # what the layer aims at (the base has had the model's own request)
     if not math.isfinite(self._req):  # the first frame
@@ -526,7 +559,6 @@ class StockAccModelGate:
       req = a_model
     self._req = min(req, base_req)
     self._fading = self._fading and self._req > a_model
-    self._count_short(a_start, base_req, self._req)
     return self._req
 
   @staticmethod
@@ -537,13 +569,18 @@ class StockAccModelGate:
     """the speed at which the curve slowdown judges the bend, when it is not the car's speed"""
     return round(self._curve.v_ref, 2) if self._curve is not None and self._curve.active and abs(self._curve.v_ref - v) >= 0.005 else None
 
+  def _log(self, event: dict) -> None:
+    if not self._mute:
+      cloudlog.info(event)
+
   def _edge(self, v: float, low: float, curve_offset: float, pred_lat: float) -> None:
     if self._quiet:
       return
     # nan (a reset closed the gate: the planner left the engaged state) is logged as None
     def num(x, n):
       return round(float(x), n) if math.isfinite(x) else None
-    cloudlog.info({"event": "stock-like cruise model gate", "on": self.on, "trigger": self.trigger if self.on else "",
+    on = self.on or self._plain_alone
+    cloudlog.info({"event": "stock-like cruise model gate", "on": on, "trigger": self.trigger if on else "",
                    "v_ego": num(v, 2), "plan_min": num(low, 2), "curve_offset": num(curve_offset, 3), "pred_lat": num(pred_lat, 2),
                    "pred_ahead": num(self._pred_ahead, 2), "v_ref": self._log_v_ref(v),
-                   "seconds_on": round(self._on_frames * DT, 1) if not self.on else 0.0})
+                   "seconds_on": round(self._on_frames * DT, 1) if not on else 0.0} | ({"plain": True} if on and not self.on else {}))
