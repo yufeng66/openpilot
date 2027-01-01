@@ -22,6 +22,7 @@ from openpilot.cereal import messaging, custom
 from openpilot.sunnypilot.sunnylink.api import SunnylinkApi
 from openpilot.sunnypilot.sunnylink.backups.utils import decrypt_compressed_data, encrypt_compressed_data, SnakeCaseEncoder
 from openpilot.sunnypilot.sunnylink.utils import get_param_as_byte, save_param_from_base64_encoded_string
+from openpilot.sunnypilot.system.fork_first_setup import note_restored_backup
 
 
 class OperationType(Enum):
@@ -209,6 +210,9 @@ class BackupManagerSP:
       else:
         skipped_count += 1
         cloudlog.info(f"Skipped restoring param {param}: not marked for backup in current version")
+
+    # fork (pal23sp): a backup of an earlier fork version ends the one-time first setup, so that it does not change the restored settings
+    note_restored_backup(self.params, config_data.keys())
 
     cloudlog.info(f"Restore complete: {restored_count} params restored, {skipped_count} params skipped")
 

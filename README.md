@@ -18,11 +18,11 @@ The settings of this branch are in one panel: **Settings → Fork Features**. Ea
 
 **First setup.** A device that is new to this branch gets a few settings once, after its first drive in a Palisade or Telluride with HDA II. They are set at the next restart of the device, so restart it once after the first drive:
 
-* Radar Tracks set to **Full Radar**. sunnypilot then takes the cars ahead from the car's front radar. This also applies with the car's own cruise: there it changes when sunnypilot presses resume for you at a standstill, and its forward collision warning;
+* Radar Tracks set to **Full Radar**. sunnypilot then takes the cars ahead from the car's front radar. This also applies with the car's own cruise: there it changes when sunnypilot presses resume for you at a standstill, its forward collision warning, and the car ahead on the screen. sunnypilot then needs the radar's messages to engage. If it refuses to engage with a communication alert, set Radar Tracks to Off;
 * the cruise controller **Stock+Model**. It drives only after you turn on sunnypilot Longitudinal Control (Alpha). This stays your own choice;
 * the steering settings **Self-Tune**, **Enforce Torque Lateral Control**, the torque learner by speed and its matrix-based method.
 
-A setting that you already changed stays as it is. A device that ran this branch before is not touched. You can change each of these settings back in the settings at any time.
+The setup changes only settings that still have their default value. A device that already runs this branch is not touched by the update. You can change each of these settings back at any time. If you restore a settings backup on a freshly installed device, check these settings once afterwards.
 
 * **The Palisade and the Telluride with HDA II.** sunnypilot steers the car. With sunnypilot Longitudinal Control (Alpha) it also controls the gas and the brake.
 * **The car's front radar under sunnypilot Longitudinal Control.** The setting "Radar Tracks" has three values: Off, Lead Only and Full Radar. "Draw Radar Tracks" shows the tracks on the driving screen.

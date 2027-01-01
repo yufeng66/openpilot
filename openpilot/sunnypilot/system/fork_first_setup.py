@@ -12,6 +12,7 @@ The param ForkFirstSetup is the marker:
                each manager start
   "done"       over, for ever (any other value reads as done). Stored by hand, it switches the setup off
 It has the BACKUP flag: a restored backup of a device that was done brings "done" along with its settings, so they are not set again.
+A backup of an earlier fork version has no marker: the restore calls note_restored_backup(), which stores "done".
 """
 from typing import Any, NamedTuple
 
@@ -105,3 +106,18 @@ def run_fork_first_setup(params) -> None:
     cloudlog.info(f"fork_first_setup: set {[k for k, _ in decision.writes] or 'nothing'}, marker {decision.marker}: {decision.reason}")
   except Exception as e:
     cloudlog.exception(f"Error in the fork's first setup: {e}")
+
+
+def note_restored_backup(params, backup_keys) -> None:
+  """Call after a settings backup was restored, with the names of the params in the backup. A backup that holds a setting of this fork but not the
+  marker was made by a fork version before this setup: the fork ran before, so the setup is over and the restored settings stay. A backup of this
+  version brings its own marker. A backup of plain sunnypilot holds none of these settings and changes nothing. Never raises."""
+  try:
+    keys = {str(k).lower() for k in backup_keys}  # the restore ignores the case of a name
+    if MARKER.lower() in keys or not any(k.lower() in keys for k in FORK_ONLY_KEYS):
+      return
+    if params.get(MARKER) != DONE:
+      params.put(MARKER, DONE, block=True)
+      cloudlog.info("fork_first_setup: marker done, the restored backup holds settings of an earlier fork version")
+  except Exception as e:
+    cloudlog.exception(f"Error in the fork's first setup after a restore: {e}")

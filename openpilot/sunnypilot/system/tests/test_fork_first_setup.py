@@ -11,12 +11,13 @@ from opendbc.car.structs import car
 from opendbc.sunnypilot.car.interfaces import has_bsm
 
 from openpilot.common.basedir import BASEDIR
-from openpilot.common.params import Params
+from openpilot.common.params import ParamKeyFlag, Params
 from openpilot.common.test import OpenpilotTestCase
 from openpilot.sunnypilot.selfdrive.car.interfaces import _cleanup_unsupported_params
 from openpilot.sunnypilot.selfdrive.locationd.torqued_ext import TorqueEstimatorExt
 from openpilot.sunnypilot.system.car_params_guard import remove_unreadable_car_params
-from openpilot.sunnypilot.system.fork_first_setup import DONE, FORK_ONLY_KEYS, MARKER, PLATFORM, STEERING, WAIT, decide, run_fork_first_setup
+from openpilot.sunnypilot.system.fork_first_setup import DONE, FORK_ONLY_KEYS, MARKER, PLATFORM, STEERING, WAIT, decide, note_restored_backup, \
+                                                       run_fork_first_setup
 from openpilot.sunnypilot.system.params_migration import run_migration
 
 UNTOUCHED = ("LiveTorqueParamsRelaxedToggle", "TorqueControlTune", "AlphaLongitudinalEnabled")
@@ -58,6 +59,17 @@ def ui_clearing_rules(params, CP, CP_SP):
   exec(compile(ast.Module([func], []), "ui_state.py", "exec"), scope)
   ui = type("UI", (), {"params": params, "CP": CP, "CP_SP": CP_SP, "has_longitudinal_control": False, "has_icbm": False})()
   scope["_enforce_constraints"](ui)
+
+
+def restore_backup(params, config_data: dict):
+  """runs the source of BackupManagerSP._apply_config itself (the module needs the cryptography package). The values are not written here"""
+  tree = ast.parse((Path(BASEDIR) / "openpilot/sunnypilot/sunnylink/backups/manager.py").read_text())
+  func = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_apply_config")
+  log = type("Log", (), {"info": lambda *a: None, "error": lambda *a: None})()
+  scope = {"ParamKeyFlag": ParamKeyFlag, "cloudlog": log, "save_param_from_base64_encoded_string": lambda key, value: None,
+           "note_restored_backup": note_restored_backup}
+  exec(compile(ast.Module([func], []), "manager.py", "exec"), scope)
+  scope["_apply_config"](type("Manager", (), {"params": params})(), config_data)
 
 
 class TestForkFirstSetup(OpenpilotTestCase):
@@ -182,6 +194,30 @@ class TestForkFirstSetup(OpenpilotTestCase):
       params.put("RadarTracks", 0, block=True)  # set back by the user: stays
       manager_start(params)
       assert params.get("RadarTracks") == 0
+
+  def test_restored_backup(self):
+    """the device was reset, this version started once (marker wait), then the user restored a backup before the first drive"""
+    for backup, ran_before in (({"RadarTracks": "", "HyundaiStockLikeAcc": "", "AlphaLongitudinalEnabled": ""}, True),  # an earlier fork version
+                               ({"roundgauges": ""}, True),                                                             # the restore ignores the case
+                               ({"AlphaLongitudinalEnabled": "", "LiveTorqueParamsRelaxedToggle": ""}, False),          # plain sunnypilot
+                               ({"RadarTracks": "", MARKER: ""}, False)):                                               # this version: its own marker
+      params = Params()
+      params.clear_all()
+      manager_start(params)
+      assert params.get(MARKER) == WAIT
+      restore_backup(params, backup)
+      assert params.get(MARKER) == (DONE if ran_before else WAIT)
+      store_car(params, PLATFORM)
+      manager_start(params)
+      assert params.get(MARKER) == DONE
+      if ran_before:
+        assert (steering(params), params.get(SELECTOR), params.get("RadarTracks")) == ([None, None, False, False], 0, 0)
+      else:
+        assert (steering(params), params.get(SELECTOR), params.get("RadarTracks")) == ([True] * 4, 3, 2)
+    params.remove(MARKER)
+    note_restored_backup(params, ["FrictionReduction"])  # also without a marker
+    assert params.get(MARKER) == DONE
+    note_restored_backup(None, ["FrictionReduction"])  # never raises
 
   def test_chosen_steering_stays(self):
     for waited in (False, True):
