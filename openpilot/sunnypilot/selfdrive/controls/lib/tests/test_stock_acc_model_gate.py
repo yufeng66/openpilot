@@ -971,7 +971,7 @@ class TestPlanDrop(unittest.TestCase):
         stop = bool(rng.random() < (0.9 if stop else 0.004))
         v = max(0.0, v + 0.05 * float(rng.uniform(-3.0, 3.0)))
         if curve and rng.random() < 0.02:
-          pred, far = float(rng.choice((0.0, 0.0, 0.0, 1.7, 1.9, 2.1, 3.0, math.nan))), float(rng.choice((0.0, 0.7, 1.0, 1.0)))
+          pred, far = float(rng.choice((0.0, 0.0, 0.0, 1.5, 1.7, 1.9, 3.0, math.nan))), float(rng.choice((0.0, 0.7, 1.0, 1.0)))
         if rng.random() < 0.002:
           a.reset()
           b.reset()
@@ -1001,12 +1001,12 @@ class TestPlanDrop(unittest.TestCase):
   def test_the_curve_offset(self):
     c = G.PlanDropCurve()
     was = 0.0
-    for pred, want in ((1.9, 0.0), (2.0, 0.0), (2.1, -0.25), (2.2, -0.5), (3.0, -0.5), (2.05, -0.125), (1.9, 0.0)):  # in proportion, at 0.5 m/s^3 both ways
+    for pred, want in ((1.7, 0.0), (1.8, 0.0), (2.0, -0.25), (2.2, -0.5), (3.0, -0.5), (1.9, -0.125), (1.7, 0.0)):  # in proportion, at 0.5 m/s^3 both ways
       n = np.arange(1, 26)
-      np.testing.assert_allclose([c.update(True, 20.0, pred, 1.8) for _ in n], was + np.sign(want - was) * np.minimum(0.025 * n, abs(want - was)), atol=1e-9)
+      np.testing.assert_allclose([c.update(True, 20.0, pred, 1.6) for _ in n], was + np.sign(want - was) * np.minimum(0.025 * n, abs(want - was)), atol=1e-9)
       was = want
     # below the speed floor, no prediction, the view beyond 3 s is clear: out at the same rate
-    for above, pred, ahead in ((False, 3.0, 3.0), (True, math.nan, math.nan), (True, 3.0, math.nan), (True, 3.0, 1.79)):
+    for above, pred, ahead in ((False, 3.0, 3.0), (True, math.nan, math.nan), (True, 3.0, math.nan), (True, 3.0, 1.59)):
       for _ in range(30):
         c.update(True, 20.0, 2.5, 2.5)
       np.testing.assert_allclose([c.update(above, 20.0, pred, ahead) for _ in range(20)], -0.5 + 0.025 * np.arange(1, 21), atol=1e-9)
@@ -1015,16 +1015,16 @@ class TestPlanDrop(unittest.TestCase):
     c.update(True, 20.0, 2.5, 2.5)
     c.reset()
     self.assertEqual((c.offset, c.target, c.active, c.continues), (0.0, 0.0, False, False))
-    self.assertEqual(c.update(True, 20.0, 2.5, 1.7), 0.0)  # (a bend that is less than 3 s ahead does not begin it)
+    self.assertEqual(c.update(True, 20.0, 2.5, 1.5), 0.0)  # (a bend that is less than 3 s ahead does not begin it)
 
   def test_the_bend_is_judged_at_the_speed_of_the_opening(self):
     c = G.PlanDropCurve()
-    c.update(True, 20.0, 1.95, 1.95)
+    c.update(True, 20.0, 1.75, 1.75)
     self.assertEqual((c.active, c.v_ref, c.continues), (False, 20.0, True))  # no offset yet
-    c.update(True, 19.0, 2.1, 1.9)
+    c.update(True, 19.0, 1.9, 1.7)
     self.assertEqual((c.active, c.v_ref), (True, 19.0))
-    for v, ahead, want in ((18.0, 2.0, True), (15.0, 1.9 * (15 / 19) ** 2, True), (15.0, 1.13, True), (22.0, 1.85, True),
-                           (15.0, 1.12, False)):  # 1.8 * (15 / 19)^2 = 1.122
+    for v, ahead, want in ((18.0, 1.8, True), (15.0, 1.7 * (15 / 19) ** 2, True), (15.0, 1.0, True), (22.0, 1.65, True),
+                           (15.0, 0.99, False)):  # 1.6 * (15 / 19)^2 = 0.997
       c.update(True, v, 1.5, ahead)
       self.assertEqual((c.active, c.continues, c.v_ref), (True, want, 19.0), (v, ahead))
     for _ in range(c.hold_n - 1):  # a gap of up to HOLD_S does not end it
@@ -1037,7 +1037,7 @@ class TestPlanDrop(unittest.TestCase):
     self.assertEqual((c.active, c.continues, c.v_ref), (False, False, 15.0))
     c.update(True, 15.0, 2.5, 2.5)
     self.assertEqual((c.active, c.v_ref), (True, 15.0))  # the next bend
-    for ahead, want in ((1.0, True), (0.8, False)):  # at half the speed: the factor is 2, not 4
+    for ahead, want in ((0.9, True), (0.7, False)):  # at half the speed: the factor is 2, not 4
       c.reset()
       c.update(True, 20.0, 2.5, 2.5)
       c.update(True, 10.0, 1.0, ahead)
@@ -1068,7 +1068,7 @@ class TestPlanDrop(unittest.TestCase):
     for g in (StockAccModelGate(plan_drop=True), StockAccModelGate(plan_drop_curve=True, curve_drop=False)):  # each key alone
       self.assertFalse(any(o[0] for o in self.frames(g, 100, 0.0, pred=2.5)))
     g = self.curve_gate()
-    self.assertFalse(any(o[0] for o in self.frames(g, 100, 0.0, pred=1.95, curve=-0.5)))  # (the planner's own curve offset has no part)
+    self.assertFalse(any(o[0] for o in self.frames(g, 100, 0.0, pred=1.75, curve=-0.5)))  # (the planner's own curve offset has no part)
     self.assertFalse(any(o[0] for o in self.frames(g, 100, 0.0, pred=2.5, v=6.3)))  # the speed floor
     g = self.curve_gate()
     out = self.frames(g, 120, 0.0, a_model=0.1, a_start=0.5, sent=0.3, pred=2.4)
@@ -1093,18 +1093,18 @@ class TestPlanDrop(unittest.TestCase):
     out = self.frames(g, 120, 0.0, a_model=0.0, a_start=0.5)
     rel = [o[0] for o in out].index(False)
     self.assertEqual(rel, 19 + g.hold_n + 20)  # the offset is out (-0.02) in 1 s, the hold, the release from 0 to 0.5
-    for pred in (1.8, 1.95):  # the offset is out, the bend is not over: no release, for any opening
+    for pred in (1.6, 1.75):  # the offset is out, the bend is not over: no release, for any opening
       for first in ({'pred': 2.5}, {'pred': 2.5, 'stop': True}):
         g = self.curve_gate()
         self.frames(g, 100, 0.0, a_model=0.0, **first)
         self.assertTrue(all(o[0] for o in self.frames(g, 400, 0.0, a_model=0.0, pred=pred)))
         self.assertEqual((g._release, g._offset, g._req), (0, 0.0, 0.0))
-    self.assertFalse(any(o[0] for o in self.frames(self.curve_gate(), 400, 0.0, pred=1.95)))  # ... but it does not open it
+    self.assertFalse(any(o[0] for o in self.frames(self.curve_gate(), 400, 0.0, pred=1.75)))  # ... but it does not open it
     rng = np.random.default_rng(4)
     for _ in range(40):  # a release never begins with an offset, whatever the prediction, the plan and the speed do
       g, pred, drop, v = self.curve_gate(), 0.0, 0.0, 10.0
       for _ in range(600):
-        pred = float(rng.choice((0.0, 1.7, 1.9, 2.03, 2.5))) if rng.random() < 0.03 else pred
+        pred = float(rng.choice((0.0, 1.5, 1.7, 1.83, 2.5))) if rng.random() < 0.03 else pred
         drop = float(rng.choice((0.0, 0.0, 1.5, 2.5))) if rng.random() < 0.03 else drop
         v = float(np.clip(v + rng.normal(0.0, 0.1), 5.5, 12.0))
         self.frames(g, 1, drop, a_model=-0.2, v=v, pred=pred)
@@ -1156,8 +1156,8 @@ class TestPlanDrop(unittest.TestCase):
   def test_a_plan_drop_after_or_during_a_curve_slowdown(self):
     # the two cases of the review of 12-31. 1: the plan drops just after the release of a bend has begun; 2: the slow fade of a small offset, then a hard brake
     for first, then in (({'n': 200, 'drop': 0.5, 'a_model': 0.0, 'pred': 2.4}, {'n': 100, 'drop': 5.0, 'a_model': -1.0, 'sent': 0.2}),
-                        ({'n': 10, 'drop': 0.5, 'a_model': 0.0, 'pred': 2.05, 'sent': 0.15},
-                         {'n': 100, 'drop': 4.0, 'a_model': -2.0, 'pred': 2.05, 'sent': 0.15})):
+                        ({'n': 10, 'drop': 0.5, 'a_model': 0.0, 'pred': 1.9, 'sent': 0.15},
+                         {'n': 100, 'drop': 4.0, 'a_model': -2.0, 'pred': 1.9, 'sent': 0.15})):
       on, off = self.curve_gate(), StockAccModelGate(plan_drop=True)
       for g in (on, off):
         self.frames(g, **first)
@@ -1186,7 +1186,7 @@ class TestPlanDrop(unittest.TestCase):
           if rng.random() < 0.04:
             a_start = float(rng.uniform(-0.5, 2.0))
           if rng.random() < (0.3 if k % 4 == 0 else 0.02):
-            pred, far = float(rng.choice((0.0, 1.7, 1.9, 2.05, 2.1, 3.0))), float(rng.choice((0.0, 0.7, 1.0, 1.0)))
+            pred, far = float(rng.choice((0.0, 1.5, 1.7, 1.85, 1.9, 3.0))), float(rng.choice((0.0, 0.7, 1.0, 1.0)))
           stop = bool(rng.random() < (0.9 if stop else 0.003))
           v = max(0.0, v + 0.05 * float(rng.uniform(-3.0, 3.0)))
           if rng.random() < 0.002:

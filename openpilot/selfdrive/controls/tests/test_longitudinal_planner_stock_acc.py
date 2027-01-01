@@ -1303,7 +1303,7 @@ class TestPlanDrop(unittest.TestCase):
     self.assertAlmostEqual(out[-1], -0.6, places=6)  # the model's own request and our offset (not the planner's)
     for tune in ({'plan_drop': True}, {'plan_drop_curve': True}, {}):
       self.assertFalse(self.run_drop(tune, 80, **kw)[0].model_gate.on, tune)
-    self.assertFalse(self.run_drop(both, 80, **{**kw, 'yaw_rate': 1.9 / 16.0})[0].model_gate.on)
+    self.assertFalse(self.run_drop(both, 80, **{**kw, 'yaw_rate': 1.7 / 16.0})[0].model_gate.on)
 
   def test_the_glide_starts_on_deep_only(self):
     p, _ = self.run_drop({'plan_drop': True}, 60)
