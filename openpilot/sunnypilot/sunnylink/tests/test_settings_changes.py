@@ -251,7 +251,7 @@ class TestForkFeatureItems(OpenpilotTestCase):
 
   @parameterized.expand([
     ("cruise", "fork_features_cruise", ["HyundaiStockLikeAcc", "HyundaiStockAccCopyGo", "HyundaiStockAccCurveSlowdown", "ChillMode", "RadarTracks",
-                                        "StockCruiseButtonTiming", "StockCruiseButtons"]),
+                                        "StockCruiseButtonTiming", "StockCruiseButtons", "HyundaiSendFcaIdle", "HyundaiSendCameraMotion"]),
     ("visuals", "fork_features_visuals", ["DrawRadarTracks", "RoundGauges"]),
   ], names=["panel_id", "section_id", "keys"])
   def test_items_in_section(self, schema, panel_id, section_id, keys):
@@ -303,10 +303,13 @@ class TestForkFeatureItems(OpenpilotTestCase):
     assert "visibility" not in item
 
   def test_other_gates(self, schema):
-    """StockCruiseButtons is read at the drive start; the round gauges exist only on the big screen."""
-    buttons, gauges = _find_item(schema, "StockCruiseButtons"), _find_item(schema, "RoundGauges")
-    assert buttons is not None and gauges is not None
-    assert "offroad_only" in _flatten_rule_types(buttons.get("enablement"))
+    """StockCruiseButtons and the two break alarm switches are read at the drive start; the round gauges exist only on the big screen."""
+    for key in ("StockCruiseButtons", "HyundaiSendFcaIdle", "HyundaiSendCameraMotion"):
+      item = _find_item(schema, key)
+      assert item is not None, f"{key} not found"
+      assert "offroad_only" in _flatten_rule_types(item.get("enablement")), key
+    gauges = _find_item(schema, "RoundGauges")
+    assert gauges is not None
     assert _references_capability_field(gauges.get("visibility"), "device_type")
 
 
