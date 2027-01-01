@@ -119,7 +119,7 @@ class ForkFeaturesLayout(Widget):
     # Cruise: HyundaiStockLikeAcc 0 = sunnypilot, 1 = Stock Copy, 3 = Stock+Model (STOCK_LIKE_ACC_MODES). Any other value shows as sunnypilot
     # (what the car does)
     self._stock_like_acc_setting = multiple_button_item_sp(
-      lambda: tr("Cruise Controller (Test)"),
+      lambda: tr("Cruise Controller"),
       "",
       buttons=[lambda: tr("sunnypilot"), lambda: tr("Stock Copy"), lambda: tr("Stock+Model")],
       button_width=320,
@@ -167,13 +167,13 @@ class ForkFeaturesLayout(Widget):
     # Steering
     self._speed_dep_toggle = toggle_item_sp(
       param="SpeedDependentTorqueToggle",
-      title=lambda: tr("Speed-Dependent Self-Tune (Beta)"),
+      title=lambda: tr("Speed-Dependent Self-Tune"),
       description=lambda: tr("Learns separate torque parameters at different speeds. " +
                              "Improves steering at both low and high speeds for supported cars."),
     )
     self._moment_learner_toggle = toggle_item_sp(
       param="SpeedDependentTorqueMomentToggle",
-      title=lambda: tr("Moment-Matrix Learner (Experimental)"),
+      title=lambda: tr("Moment-Matrix Learner"),
       description=lambda: tr("Replaces the speed-dependent learner's stored sample buckets with a running " +
                              "moment matrix. Learns each speed range faster, and lets the highest speed " +
                              "range be informed by neighbouring speeds instead of waiting to fill on its own."),
@@ -216,23 +216,23 @@ class ForkFeaturesLayout(Widget):
                              "appears from the next drive when you switch this on while driving."),
     )
 
-    # Test: two frames of the switched-off driving unit that the front camera misses (blended Hyundai under openpilot long; read by card at the
+    # Front camera: two frames of the switched-off driving unit that the front camera misses (blended Hyundai under openpilot long; read by card at the
     # drive start)
     self._send_fca_idle_toggle = toggle_item_sp(
       param="HyundaiSendFcaIdle",
-      title=lambda: tr("Break alarm test: collision message"),
-      description=lambda: tr("Test for the 'Consider taking a break' alarm that does not end (Kia Telluride). With openpilot longitudinal " +
+      title=lambda: tr("Break alarm: collision message"),
+      description=lambda: tr("For the 'Consider taking a break' alarm that does not end (Kia Telluride). With openpilot longitudinal " +
                              "control, openpilot sends the idle front collision message (0x38d) of the car's switched-off driving unit, so " +
                              "that the front camera can leave its fault state. Automatic emergency braking stays OFF, as always with " +
                              "openpilot longitudinal control, even if the dash no longer shows a warning for it. On a Palisade this can " +
-                             "bring the break alarm back more often. On by default in this test branch. A change applies at the next drive."),
+                             "bring the break alarm back more often. On by default. A change applies at the next drive."),
     )
     self._send_camera_motion_toggle = toggle_item_sp(
       param="HyundaiSendCameraMotion",
-      title=lambda: tr("Break alarm test: motion message to the camera"),
-      description=lambda: tr("Test for the 'Consider taking a break' alarm that does not end (Kia Telluride). With openpilot longitudinal " +
+      title=lambda: tr("Break alarm: motion message to the camera"),
+      description=lambda: tr("For the 'Consider taking a break' alarm that does not end (Kia Telluride). With openpilot longitudinal " +
                              "control, openpilot sends the car's motion message (0x51) also to the front camera, as the car's own driving " +
-                             "unit does. On by default in this test branch. A change applies at the next drive."),
+                             "unit does. On by default. A change applies at the next drive."),
     )
 
     return [
@@ -254,7 +254,7 @@ class ForkFeaturesLayout(Widget):
       self._draw_radar_tracks_toggle,
       SectionHeader(lambda: tr("Display")),
       self._round_gauges_toggle,
-      SectionHeader(lambda: tr("Test")),
+      SectionHeader(lambda: tr("Front Camera")),
       self._send_fca_idle_toggle,
       self._send_camera_motion_toggle,
     ]
@@ -280,7 +280,7 @@ class ForkFeaturesLayout(Widget):
                     "when the driving model plans to slow down (stops, red lights, curves, slow traffic ahead). A lower speed that the " +
                     "model merely prefers is ignored. At highway speed it may not stop in time for a standing car. Stay ready " +
                     "to brake."))[mode]
-    stock_like_desc = mode_desc + " " + tr("Test feature. Stock Copy and Stock+Model need sunnypilot Longitudinal Control (Alpha) and " +
+    stock_like_desc = mode_desc + " " + tr("Stock Copy and Stock+Model need sunnypilot Longitudinal Control (Alpha) and " +
                                            "Radar Tracks set to full radar. Without the radar's track messages the car stays on the " +
                                            "sunnypilot cruise. A change applies at the next drive.")
     blocker = stock_like_acc_blocker()

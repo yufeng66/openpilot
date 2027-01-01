@@ -47,8 +47,7 @@ class ForkFeaturesLayoutMici(NavScroller):
 
     # HyundaiStockLikeAcc. Not a BigMultiParamToggle: that one stores the index of the option, and the modes are 0, 1 and 3
     self._stock_like_acc = BigMultiToggle("cruise controller", STOCK_LIKE_ACC_OPTIONS, select_callback=self._set_stock_like_acc,
-                                          description="Test feature.\n" +
-                                                      "sunnypilot: the normal sunnypilot cruise, unchanged.\n" +
+                                          description="sunnypilot: the normal sunnypilot cruise, unchanged.\n" +
                                                       "stock copy: a copy of the car's own cruise. It uses the front radar and the car's camera, " +
                                                       "not the driving model.\n" +
                                                       "At highway speed, stock copy brakes very late or not at all for a standing car.\n" +
@@ -97,17 +96,17 @@ class ForkFeaturesLayoutMici(NavScroller):
     self._stock_cruise_buttons = BigParamControl("cruise buttons like the car", "StockCruiseButtons")
     self._stock_cruise_buttons.set_enabled(lambda: ui_state.is_offroad())  # read at the drive start
 
-    # Test: two frames of the switched-off driving unit that the front camera misses, read at the drive start
-    self._send_fca_idle = BigParamControl("break alarm test: collision message", "HyundaiSendFcaIdle",
-                                          description="Test for the \"consider taking a break\" alarm that does not end (Kia Telluride).\n" +
+    # Front camera: two frames of the switched-off driving unit that the front camera misses, read at the drive start
+    self._send_fca_idle = BigParamControl("break alarm: collision message", "HyundaiSendFcaIdle",
+                                          description="For the \"consider taking a break\" alarm that does not end (Kia Telluride).\n" +
                                                       "With openpilot longitudinal control, openpilot sends the idle front collision message of " +
                                                       "the car's switched-off driving unit. The front camera can then leave its fault state.\n" +
                                                       "Automatic emergency braking stays off, even if the dash no longer shows a warning for it.\n" +
                                                       "On a Palisade this can bring the break alarm back more often.\n" +
                                                       "A change applies at the next drive.")
     self._send_fca_idle.set_enabled(lambda: ui_state.is_offroad())
-    self._send_camera_motion = BigParamControl("break alarm test: motion message", "HyundaiSendCameraMotion",
-                                               description="Test for the \"consider taking a break\" alarm that does not end (Kia Telluride).\n" +
+    self._send_camera_motion = BigParamControl("break alarm: motion message", "HyundaiSendCameraMotion",
+                                               description="For the \"consider taking a break\" alarm that does not end (Kia Telluride).\n" +
                                                            "With openpilot longitudinal control, openpilot sends the car's motion message also to " +
                                                            "the front camera, as the car's own driving unit does.\n" +
                                                            "A change applies at the next drive.")
