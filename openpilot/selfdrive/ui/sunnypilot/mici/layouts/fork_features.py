@@ -52,7 +52,9 @@ class ForkFeaturesLayoutMici(NavScroller):
                                                       "not the driving model.\n" +
                                                       "At highway speed, stock copy brakes very late or not at all for a standing car.\n" +
                                                       "stock+model: the car's cruise with this fork's tuning. It also slows down when the driving " +
-                                                      "model plans to slow down.\n" +
+                                                      "model plans a stop or plans to drop the speed by more than 5 mph (red lights, stop signs, " +
+                                                      "slow traffic ahead).\n" +
+                                                      "For curves see \"slow down for curves\".\n" +
                                                       "At highway speed, stock+model may not stop in time for a standing car. Stay ready to brake.\n" +
                                                       "Both stock modes need alpha longitudinal and radar tracks set to full radar.\n" +
                                                       "A change applies at the next drive.")

@@ -1,8 +1,8 @@
-# Personal branch for the Hyundai Palisade and Kia Telluride with HDA II (2023 and later)
+# Personal branch for the Hyundai Palisade and Kia Telluride with HDA II (2023-2025)
 
 **This is one owner's personal branch of [sunnypilot](https://github.com/sunnypilot/sunnypilot). It is not an official sunnypilot branch. Use it at your own risk.**
 
-It is made for the Hyundai Palisade and Kia Telluride with HDA II (2023 and later). HDA II is Highway Driving Assist 2. It is developed and tested on one car, a Palisade with a comma 3X. It started from the `pal23sp-hda2` port in [bryangerlach/openpilot](https://github.com/bryangerlach/openpilot).
+It is made for the Hyundai Palisade and Kia Telluride with HDA II (2023-2025). HDA II is Highway Driving Assist 2. It is developed and tested on one car, a Palisade with a comma 3X. It started from the `pal23sp-hda2` port in [bryangerlach/openpilot](https://github.com/bryangerlach/openpilot).
 
 ## Use at your own risk
 

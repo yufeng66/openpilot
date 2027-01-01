@@ -277,9 +277,9 @@ class ForkFeaturesLayout(Widget):
                     "very late, or not at all."),
                  tr("Stock+Model: the car's adaptive cruise with this fork's tuning (gentler acceleration, earlier and softer braking, " +
                     "other following distances). It drives to your set speed and also follows cars that the cameras see. It slows down " +
-                    "when the driving model plans to slow down (stops, red lights, curves, slow traffic ahead). A lower speed that the " +
-                    "model merely prefers is ignored. At highway speed it may not stop in time for a standing car. Stay ready " +
-                    "to brake."))[mode]
+                    "when the driving model plans a stop or plans to drop the speed by more than 5 mph (red lights, stop signs, slow " +
+                    "traffic ahead). A lower speed that the model merely prefers is ignored. For curves see Slow Down for Curves. At " +
+                    "highway speed it may not stop in time for a standing car. Stay ready to brake."))[mode]
     stock_like_desc = mode_desc + " " + tr("Stock Copy and Stock+Model need sunnypilot Longitudinal Control (Alpha) and " +
                                            "Radar Tracks set to full radar. Without the radar's track messages the car stays on the " +
                                            "sunnypilot cruise. A change applies at the next drive.")
